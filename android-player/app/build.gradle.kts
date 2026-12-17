@@ -1,6 +1,13 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+}
+
+val releaseKeystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.isFile) f.inputStream().use { load(it) }
 }
 
 android {
@@ -13,13 +20,30 @@ android {
         applicationId = "com.local.mediaplayer"
         minSdk = 24
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.2.0-alpha"
+        versionCode = 4
+        versionName = "0.3.0-alpha"
+    }
+
+    signingConfigs {
+        create("release") {
+            val storePath = System.getenv("ANDROID_KEYSTORE_PATH")
+                ?: releaseKeystoreProps.getProperty("storeFile")
+            if (!storePath.isNullOrBlank() && rootProject.file(storePath).isFile) {
+                storeFile = rootProject.file(storePath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASS")
+                    ?: releaseKeystoreProps.getProperty("storePassword")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                    ?: releaseKeystoreProps.getProperty("keyAlias")
+                keyPassword = System.getenv("ANDROID_KEY_PASS")
+                    ?: releaseKeystoreProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            val relCfg = signingConfigs.getByName("release")
+            signingConfig = if (relCfg.storeFile != null) relCfg else signingConfigs.getByName("debug")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**", "com.local.**")

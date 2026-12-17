@@ -193,11 +193,14 @@ class _MediaHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, server_address, root_dir, pin=None, on_enqueue=None):
+    def __init__(self, server_address, root_dir, pin=None, on_enqueue=None,
+                 get_queue_status=None, on_queue_action=None):
         self._root_lock = threading.Lock()
         self._root = Path(root_dir).resolve()
         self.pin = str(pin) if pin is not None else ''
         self.on_enqueue = on_enqueue
+        self.get_queue_status = get_queue_status
+        self.on_queue_action = on_queue_action
         super().__init__(server_address, _MediaHandler)
 
     def get_pin(self):
@@ -278,8 +281,12 @@ class _MediaHandler(BaseHTTPRequestHandler):
         raw_path = urlsplit(self.path).path or '/'
         if raw_path == '/queue':
             self._handle_queue()
+        elif raw_path == '/queue/action':
+            self._handle_queue_action()
         elif raw_path == '/delete':
             self._handle_delete()
+        elif raw_path == '/rename':
+            self._handle_rename()
         else:
             self._send_text(404, 'Not found')
 
@@ -333,6 +340,67 @@ class _MediaHandler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {'deleted': True})
 
+    def _handle_queue_action(self):
+        body = self._read_json_body(16384)
+        if body is None:
+            self._send_json(400, {'error': 'Invalid JSON body'})
+            return
+        if not self._authorized(body):
+            self._send_json(403, {'error': 'Invalid PIN'})
+            return
+        handler = getattr(self.server, 'on_queue_action', None)
+        if handler is None:
+            self._send_json(503, {'error': 'Queue control unavailable'})
+            return
+        action = str(body.get('action') or '').strip()
+        if action not in ('pause', 'resume', 'retry_failed', 'clear', 'cancel', 'remove', 'move_up', 'move_down'):
+            self._send_json(400, {'error': 'Unsupported queue action'})
+            return
+        ok = handler(action, body.get('id'), body.get('index'))
+        self._send_json(200, {'ok': bool(ok)})
+
+    def _handle_rename(self):
+        body = self._read_json_body(16384)
+        if body is None:
+            self._send_json(400, {'error': 'Invalid JSON body'})
+            return
+        if not self._authorized(body):
+            self._send_json(403, {'error': 'Invalid PIN'})
+            return
+        src_raw = str(body.get('path') or '').strip()
+        dst_raw = str(body.get('new_path') or '').strip().replace('\\', '/')
+        if not src_raw or src_raw == '/' or not dst_raw or dst_raw == '/':
+            self._send_json(400, {'error': 'Missing path or new_path'})
+            return
+        root = self.server.get_root()
+        src_abs = _resolve_safe(urlsplit(src_raw).path, root)
+        if src_abs is None or src_abs == root or not src_abs.is_file():
+            self._send_json(404, {'error': 'File not found'})
+            return
+        parts = [p.strip() for p in dst_raw.split('/') if p.strip()]
+        if not parts or any(c in '<>:"|?*' for p in parts for c in p):
+            self._send_json(400, {'error': 'Invalid destination name'})
+            return
+        dst_abs = _resolve_safe('/' + '/'.join(quote(p) for p in parts), root)
+        if dst_abs is None or dst_abs == root:
+            self._send_json(400, {'error': 'Invalid destination path'})
+            return
+        if dst_abs == src_abs:
+            rel_url = '/' + '/'.join(quote(p) for p in src_abs.relative_to(root).parts)
+            self._send_json(200, {'renamed': True, 'path': rel_url})
+            return
+        if dst_abs.exists():
+            self._send_json(409, {'error': 'A file or folder with that name already exists'})
+            return
+        try:
+            dst_abs.parent.mkdir(parents=True, exist_ok=True)
+            src_abs.rename(dst_abs)
+        except OSError as exc:
+            self._send_json(500, {'error': str(exc)})
+            return
+        rel_url = '/' + '/'.join(quote(p) for p in dst_abs.relative_to(root).parts)
+        self._send_json(200, {'renamed': True, 'path': rel_url})
+
     def _handle_other(self):
         self._send_text(405, 'Method not allowed', {'Allow': 'GET, HEAD, POST'})
 
@@ -352,9 +420,20 @@ class _MediaHandler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 'title': 'Media Downloader',
                 'queue_enabled': getattr(self.server, 'on_enqueue', None) is not None,
+                'queue_control': getattr(self.server, 'get_queue_status', None) is not None,
                 'pin_required': bool(self.server.get_pin()),
-                'version': 2,
+                'version': 3,
             })
+            return
+        if raw_path == '/queue':
+            if not self._authorized():
+                self._send_json(403, {'error': 'Invalid PIN'})
+                return
+            getter = getattr(self.server, 'get_queue_status', None)
+            if getter is None:
+                self._send_json(503, {'error': 'Queue unavailable in CLI server mode'})
+                return
+            self._send_json(200, getter())
             return
 
         root = self.server.get_root()
@@ -511,9 +590,14 @@ class _MediaHandler(BaseHTTPRequestHandler):
 class MediaServer:
     """In-process LAN media server lifecycle wrapper."""
 
-    def __init__(self, root_dir, port=8080, pin=None, on_enqueue=None):
+    def __init__(self, root_dir, port=8080, pin=None, on_enqueue=None,
+                 get_queue_status=None, on_queue_action=None):
         self.root_dir = Path(root_dir).resolve()
-        self.httpd = _MediaHTTPServer(('0.0.0.0', int(port)), self.root_dir, pin=pin, on_enqueue=on_enqueue)
+        self.httpd = _MediaHTTPServer(
+            ('0.0.0.0', int(port)), self.root_dir, pin=pin,
+            on_enqueue=on_enqueue,
+            get_queue_status=get_queue_status,
+            on_queue_action=on_queue_action)
         self.port = self.httpd.server_address[1]
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._stopped = False

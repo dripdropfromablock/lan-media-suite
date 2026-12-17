@@ -48,7 +48,30 @@ enum class SortMode(val label: String) {
 
 data class ScannedServer(val url: String, val pin: String?)
 
-data class ServerInfo(val queueEnabled: Boolean, val pinRequired: Boolean)
+data class ServerInfo(val queueEnabled: Boolean, val pinRequired: Boolean, val queueControl: Boolean = false)
+
+data class PcActiveDownload(
+    val id: String,
+    val url: String,
+    val kind: String,
+    val percent: Float,
+    val speed: Long,
+    val subfolder: String,
+)
+
+data class PcQueuedItem(
+    val index: Int,
+    val url: String,
+    val kind: String,
+    val subfolder: String,
+)
+
+data class PcQueueStatus(
+    val paused: Boolean,
+    val active: List<PcActiveDownload>,
+    val queued: List<PcQueuedItem>,
+    val failed: List<PcQueuedItem>,
+)
 
 class PinError(message: String) : IOException(message)
 
@@ -173,6 +196,7 @@ object LanClient {
                 ServerInfo(
                     queueEnabled = obj.optBoolean("queue_enabled", false),
                     pinRequired = obj.optBoolean("pin_required", false),
+                    queueControl = obj.optBoolean("queue_control", false),
                 )
             }
         } catch (_: Exception) {
@@ -224,6 +248,90 @@ object LanClient {
             if (pin.isNotBlank()) put("pin", pin.trim())
         }
         postJson(baseUrl, "/delete", body, pin)
+    }
+
+    fun renameOnPc(baseUrl: String, remotePath: String, newPath: String, pin: String) {
+        val body = JSONObject().apply {
+            put("path", remotePath)
+            put("new_path", newPath.trim())
+            if (pin.isNotBlank()) put("pin", pin.trim())
+        }
+        postJson(baseUrl, "/rename", body, pin)
+    }
+
+    fun parsePcQueueJson(raw: String): PcQueueStatus {
+        val root = JSONObject(raw)
+        fun readQueued(arr: JSONArray?): List<PcQueuedItem> {
+            val out = mutableListOf<PcQueuedItem>()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    out += PcQueuedItem(
+                        index = o.optInt("index", i),
+                        url = o.optString("url"),
+                        kind = o.optString("kind", "single"),
+                        subfolder = o.optString("subfolder", ""),
+                    )
+                }
+            }
+            return out
+        }
+        val actArr = root.optJSONArray("active")
+        val active = mutableListOf<PcActiveDownload>()
+        if (actArr != null) {
+            for (i in 0 until actArr.length()) {
+                val o = actArr.optJSONObject(i) ?: continue
+                active += PcActiveDownload(
+                    id = o.optString("id"),
+                    url = o.optString("url"),
+                    kind = o.optString("kind", "single"),
+                    percent = o.optDouble("percent", 0.0).toFloat(),
+                    speed = o.optLong("speed", 0L),
+                    subfolder = o.optString("subfolder", ""),
+                )
+            }
+        }
+        return PcQueueStatus(
+            paused = root.optBoolean("paused", false),
+            active = active,
+            queued = readQueued(root.optJSONArray("queued")),
+            failed = readQueued(root.optJSONArray("failed")),
+        )
+    }
+
+    fun fetchPcQueue(baseUrl: String, pin: String): PcQueueStatus {
+        val url = URL(buildUrl(baseUrl, "/queue"))
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 3000
+            readTimeout = 5000
+            if (pin.isNotBlank()) setRequestProperty("X-Pin", pin.trim())
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code == 403) {
+                val err = runCatching { JSONObject(text).optString("error", "Invalid PIN") }.getOrDefault("Invalid PIN")
+                throw PinError(err)
+            }
+            if (code !in 200..299) {
+                val err = runCatching { JSONObject(text).optString("error", "HTTP $code") }.getOrDefault("HTTP $code")
+                throw IOException(err)
+            }
+            return parsePcQueueJson(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun queueActionOnPc(baseUrl: String, action: String, id: String? = null, index: Int? = null, pin: String = "") {
+        val body = JSONObject().apply {
+            put("action", action)
+            if (id != null) put("id", id)
+            if (index != null) put("index", index)
+            if (pin.isNotBlank()) put("pin", pin.trim())
+        }
+        postJson(baseUrl, "/queue/action", body, pin)
     }
 
     fun probeServer(candidateBaseUrl: String): Boolean {

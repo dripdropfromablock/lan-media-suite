@@ -54,7 +54,7 @@ class VidsbroCancelled(VidsbroFolderError):
     """The user cancelled a vidsbro folder download."""
 
 WINDOW_TITLE = 'Media Downloader'
-APP_VERSION = '0.2.0-alpha'
+APP_VERSION = '0.3.0-alpha'
 GITHUB_RELEASES_API = 'https://api.github.com/repos/dripdropfromablock/lan-media-suite/releases?per_page=10'
 _TRUSTED_UPDATE_HOSTS = frozenset({
     'api.github.com',

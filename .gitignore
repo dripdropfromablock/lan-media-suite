@@ -27,8 +27,11 @@ android-player/.kotlin/
 android-player/build/
 android-player/app/build/
 android-player/local.properties
+android-player/keystore.properties
 android-player/.idea/
 *.apk
 *.ap_
 *.aab
 *.iml
+*.jks
+*.keystore

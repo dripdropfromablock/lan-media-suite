@@ -1,11 +1,14 @@
 package com.local.mediaplayer
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -24,11 +27,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private var pendingShareState by mutableStateOf<String?>(null)
+    private var canEnterPipState by mutableStateOf(false)
+    private var inPipModeState by mutableStateOf(false)
+
+    private fun enterPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && canEnterPipState) {
+            runCatching {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build(),
+                )
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        enterPip()
+    }
+
+    @Deprecated("Deprecated in ComponentActivity")
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipModeState = isInPictureInPictureMode
+    }
 
     private fun extractShareText(intent: Intent?): String? {
         if (intent?.action != Intent.ACTION_SEND) return null
@@ -95,13 +122,26 @@ class MainActivity : ComponentActivity() {
                 var sendingLinks by remember { mutableStateOf(false) }
                 var sendError by remember { mutableStateOf<String?>(null) }
 
-                var deleteTarget by remember { mutableStateOf<MediaFile?>(null) }
+                var showPcQueue by remember { mutableStateOf(false) }
+                var pcQueueStatus by remember { mutableStateOf<PcQueueStatus?>(null) }
+                var pcQueueLoading by remember { mutableStateOf(false) }
+                var pcQueueError by remember { mutableStateOf<String?>(null) }
+
+                var renameTarget by remember { mutableStateOf<MediaFile?>(null) }
+                var renaming by remember { mutableStateOf(false) }
+                var renameError by remember { mutableStateOf<String?>(null) }
+
+                var deleteTargets by remember { mutableStateOf<List<MediaFile>>(emptyList()) }
                 var deleting by remember { mutableStateOf(false) }
                 var deleteError by remember { mutableStateOf<String?>(null) }
 
                 var activePlaylist by remember { mutableStateOf<List<MediaFile>>(emptyList()) }
                 var activeIndex by remember { mutableIntStateOf(0) }
                 var playing by remember { mutableStateOf(false) }
+                var playerLocked by remember { mutableStateOf(false) }
+                var watchRevision by remember { mutableIntStateOf(0) }
+
+                canEnterPipState = playing && !playerLocked && !showSettings
 
                 fun savedPinFor(url: String): String = prefs.getString("pin_$url", "") ?: ""
                 fun savePinFor(url: String, pin: String) {
@@ -110,6 +150,43 @@ class MainActivity : ComponentActivity() {
 
                 fun showToast(msg: String) {
                     Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+
+                fun refreshPcQueue(pinOverride: String? = null, silent: Boolean = false) {
+                    if (!connected || serverUrl.isBlank() || !serverInfo.queueControl) return
+                    val usePin = pinOverride ?: savedPinFor(serverUrl)
+                    if (!silent) pcQueueLoading = true
+                    scope.launch {
+                        try {
+                            val st = withContext(Dispatchers.IO) { LanClient.fetchPcQueue(serverUrl, usePin) }
+                            pcQueueStatus = st
+                            if (!silent) {
+                                pcQueueError = null
+                                if (usePin.isNotBlank()) savePinFor(serverUrl, usePin)
+                            }
+                        } catch (exc: PinError) {
+                            if (!silent) {
+                                serverInfo = serverInfo.copy(pinRequired = true)
+                                pcQueueError = exc.message ?: "Incorrect PC PIN"
+                            }
+                        } catch (exc: Exception) {
+                            if (!silent) pcQueueError = exc.message ?: "Could not read PC queue"
+                        } finally {
+                            pcQueueLoading = false
+                        }
+                    }
+                }
+
+                LaunchedEffect(connected, serverInfo.queueControl, showPcQueue) {
+                    if (!connected || !serverInfo.queueControl) {
+                        pcQueueStatus = null
+                        return@LaunchedEffect
+                    }
+                    refreshPcQueue(silent = !showPcQueue)
+                    while (showPcQueue) {
+                        delay(1800)
+                        refreshPcQueue(silent = true)
+                    }
                 }
 
                 fun saveServer(url: String) {
@@ -251,7 +328,9 @@ class MainActivity : ComponentActivity() {
                 BackHandler(
                     enabled = showQrScanner ||
                         showSettings ||
-                        deleteTarget != null ||
+                        deleteTargets.isNotEmpty() ||
+                        renameTarget != null ||
+                        showPcQueue ||
                         showSendDialog ||
                         playing ||
                         offlineMode ||
@@ -259,16 +338,30 @@ class MainActivity : ComponentActivity() {
                 ) {
                     when {
                         showQrScanner -> showQrScanner = false
-                        deleteTarget != null && !deleting -> {
-                            deleteTarget = null
+                        deleteTargets.isNotEmpty() && !deleting -> {
+                            deleteTargets = emptyList()
                             deleteError = null
+                        }
+                        renameTarget != null && !renaming -> {
+                            renameTarget = null
+                            renameError = null
+                        }
+                        showPcQueue -> {
+                            showPcQueue = false
+                            pcQueueError = null
                         }
                         showSendDialog && !sendingLinks -> {
                             showSendDialog = false
                             sendError = null
                         }
                         showSettings -> showSettings = false
-                        playing -> playing = false
+                        playing -> if (!playerLocked) {
+                            playing = false
+                            playerLocked = false
+                            watchRevision++
+                        } else {
+                            showToast("Screen is locked — tap Unlock controls")
+                        }
                         offlineMode -> {
                             offlineMode = false
                             if (connected && listing == null && serverUrl.isNotBlank()) {
@@ -309,12 +402,19 @@ class MainActivity : ComponentActivity() {
                             autoPlayNext = appPrefs.autoPlayNext,
                             defaultSpeedIndex = appPrefs.defaultSpeedIndex,
                             preferSoftwareDefault = appPrefs.preferSoftwareDefault,
+                            inPipMode = inPipModeState,
+                            onRequestPip = { enterPip() },
+                            onLockedChange = { playerLocked = it },
                             onDownloadVideo = { video -> startDownload(video) },
                             onDeleteVideo = { video ->
-                                deleteTarget = video
+                                deleteTargets = listOf(video)
                                 deleteError = null
                             },
-                            onClose = { playing = false },
+                            onClose = {
+                                playing = false
+                                playerLocked = false
+                                watchRevision++
+                            },
                         )
                     } else if (!connected && !offlineMode) {
                         ConnectScreen(
@@ -362,6 +462,9 @@ class MainActivity : ComponentActivity() {
                             offlineCount = offlineCount,
                             sortMode = sortMode,
                             downloadingPaths = downloadingPaths,
+                            pcQueueCount = (pcQueueStatus?.active?.size ?: 0) + (pcQueueStatus?.queued?.size ?: 0),
+                            queueControlEnabled = serverInfo.queueControl,
+                            watchRevision = watchRevision,
                             onToggleGrid = {
                                 updateAppPrefs(appPrefs.copy(gridMode = !appPrefs.gridMode))
                             },
@@ -387,10 +490,27 @@ class MainActivity : ComponentActivity() {
                                 sendError = null
                                 showSendDialog = true
                             },
+                            onOpenPcQueue = {
+                                pcQueueError = null
+                                showPcQueue = true
+                                refreshPcQueue(silent = false)
+                            },
                             onDownloadVideo = { video -> startDownload(video) },
                             onDeleteVideo = { video ->
-                                deleteTarget = video
+                                deleteTargets = listOf(video)
                                 deleteError = null
+                            },
+                            onBatchDownload = { list ->
+                                list.forEach { startDownload(it) }
+                                if (list.isNotEmpty()) showToast("Saving ${list.size} video(s) offline")
+                            },
+                            onBatchDelete = { list ->
+                                deleteTargets = list
+                                deleteError = null
+                            },
+                            onRenameVideo = { video ->
+                                renameTarget = video
+                                renameError = null
                             },
                             onRefresh = {
                                 if (offlineMode) offlineRevision++ else loadFolder(serverUrl, currentPath)
@@ -495,54 +615,143 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
-                    val targetToDelete = deleteTarget
-                    if (targetToDelete != null) {
+                    if (showPcQueue) {
+                        PcQueueDialog(
+                            queueStatus = pcQueueStatus,
+                            loading = pcQueueLoading,
+                            error = pcQueueError,
+                            initialPin = savedPinFor(serverUrl),
+                            pinRequired = serverInfo.pinRequired,
+                            onRefresh = { pin -> refreshPcQueue(pinOverride = pin, silent = false) },
+                            onAction = { action, id, index, pin ->
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            LanClient.queueActionOnPc(serverUrl, action, id = id, index = index, pin = pin)
+                                        }
+                                        if (pin.isNotBlank()) savePinFor(serverUrl, pin)
+                                        pcQueueError = null
+                                        delay(150)
+                                        refreshPcQueue(pinOverride = pin, silent = false)
+                                    } catch (exc: PinError) {
+                                        serverInfo = serverInfo.copy(pinRequired = true)
+                                        pcQueueError = exc.message ?: "Incorrect PC PIN"
+                                    } catch (exc: Exception) {
+                                        pcQueueError = exc.message ?: "Queue command failed"
+                                    }
+                                }
+                            },
+                            onOpenSendLink = {
+                                showPcQueue = false
+                                sendLinksPrefill = ""
+                                sendError = null
+                                showSendDialog = true
+                            },
+                            onDismiss = {
+                                showPcQueue = false
+                                pcQueueError = null
+                            },
+                        )
+                    }
+
+                    val targetToRename = renameTarget
+                    if (targetToRename != null) {
+                        RenameMoveDialog(
+                            video = targetToRename,
+                            initialPin = savedPinFor(serverUrl),
+                            pinRequired = serverInfo.pinRequired,
+                            busy = renaming,
+                            error = renameError,
+                            onDismiss = {
+                                renameTarget = null
+                                renameError = null
+                            },
+                            onConfirm = { newPath, pin ->
+                                renaming = true
+                                renameError = null
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            LanClient.renameOnPc(serverUrl, targetToRename.path, newPath, pin)
+                                        }
+                                        if (pin.isNotBlank()) savePinFor(serverUrl, pin)
+                                        renameTarget = null
+                                        loadFolder(serverUrl, currentPath)
+                                        showToast("Updated on PC")
+                                    } catch (exc: PinError) {
+                                        serverInfo = serverInfo.copy(pinRequired = true)
+                                        if (pin == savedPinFor(serverUrl) && pin.isNotBlank()) savePinFor(serverUrl, "")
+                                        renameError = exc.message ?: "Incorrect PC PIN"
+                                    } catch (exc: Exception) {
+                                        renameError = exc.message ?: "Rename failed"
+                                    } finally {
+                                        renaming = false
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    if (deleteTargets.isNotEmpty()) {
+                        val batch = deleteTargets
                         DeleteConfirmDialog(
-                            video = targetToDelete,
+                            videos = batch,
                             offlineMode = offlineMode,
                             initialPin = savedPinFor(serverUrl),
                             pinRequired = serverInfo.pinRequired,
                             deleting = deleting,
                             error = deleteError,
                             onDismiss = {
-                                deleteTarget = null
+                                deleteTargets = emptyList()
                                 deleteError = null
                             },
                             onConfirm = { pin ->
                                 deleting = true
                                 deleteError = null
+                                val deletedSet = mutableSetOf<String>()
                                 scope.launch {
                                     try {
                                         if (offlineMode) {
-                                            val localPath = targetToDelete.localFilePath
-                                                ?: OfflineStore.localFile(this@MainActivity, targetToDelete.name).absolutePath
-                                            OfflineStore.deleteLocal(localPath)
+                                            batch.forEach { target ->
+                                                val localPath = target.localFilePath
+                                                    ?: OfflineStore.localFile(this@MainActivity, target.name).absolutePath
+                                                OfflineStore.deleteLocal(localPath)
+                                                deletedSet += target.path
+                                            }
                                             offlineRevision++
                                         } else {
                                             withContext(Dispatchers.IO) {
-                                                LanClient.deleteOnPc(serverUrl, targetToDelete.path, pin)
+                                                batch.forEach { target ->
+                                                    LanClient.deleteOnPc(serverUrl, target.path, pin)
+                                                    deletedSet += target.path
+                                                }
                                             }
                                             if (pin.isNotBlank()) savePinFor(serverUrl, pin)
                                             loadFolder(serverUrl, currentPath)
                                         }
                                         if (playing) {
-                                            val nextList = activePlaylist.filterNot { it.path == targetToDelete.path }
+                                            val nextList = activePlaylist.filterNot { it.path in deletedSet }
                                             if (nextList.isEmpty()) {
                                                 playing = false
+                                                playerLocked = false
                                                 activePlaylist = emptyList()
                                             } else {
                                                 activePlaylist = nextList
                                                 activeIndex = activeIndex.coerceIn(0, nextList.lastIndex)
                                             }
                                         }
-                                        deleteTarget = null
-                                        showToast(if (offlineMode) "Removed offline copy" else "Moved to Recycle Bin")
+                                        deleteTargets = emptyList()
+                                        showToast(
+                                            if (offlineMode) "Removed ${deletedSet.size} offline copy(ies)"
+                                            else "Moved ${deletedSet.size} item(s) to Recycle Bin",
+                                        )
                                     } catch (exc: PinError) {
                                         serverInfo = serverInfo.copy(pinRequired = true)
                                         if (pin == savedPinFor(serverUrl) && pin.isNotBlank()) savePinFor(serverUrl, "")
                                         deleteError = exc.message ?: "Incorrect PC PIN"
                                     } catch (exc: Exception) {
                                         deleteError = exc.message ?: "Delete failed"
+                                        if (deletedSet.isNotEmpty() && !offlineMode) loadFolder(serverUrl, currentPath)
                                     } finally {
                                         deleting = false
                                     }

@@ -139,4 +139,31 @@ class LanClientTest {
         assertEquals("abcdef0123456789", picked?.sha256)
         assertNull(parseGithubReleaseUpdate(json, "0.2.5-alpha"))
     }
+
+    @Test
+    fun parsePcQueueJsonDecodesActiveQueuedAndFailed() {
+        val raw = """
+            {
+              "paused": true,
+              "active": [
+                {"id": "1", "url": "https://vidsbro.com/d/abc123", "kind": "single", "percent": 62.5, "speed": 1048576, "subfolder": "Clips"}
+              ],
+              "queued": [
+                {"index": 0, "url": "https://vidsbro.com/f/fold99", "kind": "folder", "subfolder": ""}
+              ],
+              "failed": [
+                {"index": 0, "url": "https://gofile.io/d/xyz", "kind": "gofile", "subfolder": "Test"}
+              ]
+            }
+        """.trimIndent()
+        val parsed = LanClient.parsePcQueueJson(raw)
+        assertTrue(parsed.paused)
+        assertEquals(1, parsed.active.size)
+        assertEquals(62.5f, parsed.active[0].percent)
+        assertEquals(1048576L, parsed.active[0].speed)
+        assertEquals("Clips", parsed.active[0].subfolder)
+        assertEquals(1, parsed.queued.size)
+        assertEquals("folder", parsed.queued[0].kind)
+        assertEquals(1, parsed.failed.size)
+    }
 }

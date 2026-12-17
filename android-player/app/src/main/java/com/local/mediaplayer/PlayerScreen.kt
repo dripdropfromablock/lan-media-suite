@@ -4,12 +4,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.os.Build
 import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,14 +26,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -57,14 +64,18 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 
@@ -105,6 +116,12 @@ internal fun isDecoderError(error: PlaybackException): Boolean {
 
 private val SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
+private enum class AspectMode(val label: String, val resizeMode: Int) {
+    FIT("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
+    FILL("Fill", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
+    STRETCH("Stretch", AspectRatioFrameLayout.RESIZE_MODE_FILL),
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
@@ -119,6 +136,9 @@ fun PlayerScreen(
     autoPlayNext: Boolean = true,
     defaultSpeedIndex: Int = 1,
     preferSoftwareDefault: Boolean = false,
+    inPipMode: Boolean = false,
+    onRequestPip: (() -> Unit)? = null,
+    onLockedChange: (Boolean) -> Unit = {},
     onDownloadVideo: (MediaFile) -> Unit,
     onDeleteVideo: (MediaFile) -> Unit,
     onClose: () -> Unit,
@@ -151,6 +171,7 @@ fun PlayerScreen(
 
     var controlsVisible by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(false) }
+    var playWhenReady by remember(preferSoftware) { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -159,8 +180,24 @@ fun PlayerScreen(
     var muted by remember { mutableStateOf(false) }
     var loopOne by remember { mutableStateOf(false) }
     var landscape by remember { mutableStateOf(false) }
+    var aspectIdx by remember { mutableIntStateOf(0) }
+    var locked by remember { mutableStateOf(false) }
+    var showLockPrompt by remember { mutableStateOf(false) }
+    var showTracksDialog by remember { mutableStateOf(false) }
+    var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
     var hudText by remember { mutableStateOf<String?>(null) }
     var viewWidth by remember { mutableIntStateOf(1) }
+
+    LaunchedEffect(locked) {
+        onLockedChange(locked)
+    }
+
+    LaunchedEffect(showLockPrompt) {
+        if (showLockPrompt) {
+            delay(2500)
+            showLockPrompt = false
+        }
+    }
 
     // System bars immersive toggle + orientation management
     DisposableEffect(Unit) {
@@ -226,6 +263,14 @@ fun PlayerScreen(
                 isPlaying = playing
             }
 
+            override fun onPlayWhenReadyChanged(pwr: Boolean, reason: Int) {
+                playWhenReady = pwr
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                currentTracks = tracks
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (!preferSoftware && isDecoderError(error)) {
                     sessionPreferSoftware = true
@@ -234,6 +279,7 @@ fun PlayerScreen(
                 } else {
                     isBuffering = false
                     isPlaying = false
+                    playWhenReady = false
                     playbackError = "Cannot play video (${error.errorCodeName})"
                 }
             }
@@ -291,10 +337,16 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { viewWidth = it.width.coerceAtLeast(1) }
-            .pointerInput(player, doubleTapSeekEnabled) {
+            .pointerInput(player, doubleTapSeekEnabled, locked) {
                 detectTapGestures(
-                    onTap = { controlsVisible = !controlsVisible },
-                    onDoubleTap = if (doubleTapSeekEnabled) {
+                    onTap = {
+                        if (locked) {
+                            showLockPrompt = !showLockPrompt
+                        } else {
+                            controlsVisible = !controlsVisible
+                        }
+                    },
+                    onDoubleTap = if (doubleTapSeekEnabled && !locked) {
                         { offset ->
                             if (offset.x < viewWidth * 0.4f) {
                                 val target = (player.currentPosition - 10_000L).coerceAtLeast(0L)
@@ -306,7 +358,7 @@ fun PlayerScreen(
                                 player.seekTo(target)
                                 hudText = "+10s"
                             } else {
-                                if (player.isPlaying) player.pause() else player.play()
+                                if (player.playWhenReady) player.pause() else player.play()
                             }
                         }
                     } else {
@@ -315,8 +367,8 @@ fun PlayerScreen(
                 )
             }
             .then(
-                if (brightnessGestureEnabled || volumeGestureEnabled) {
-                    Modifier.pointerInput(brightnessGestureEnabled, volumeGestureEnabled) {
+                if (!locked && (brightnessGestureEnabled || volumeGestureEnabled)) {
+                    Modifier.pointerInput(brightnessGestureEnabled, volumeGestureEnabled, locked) {
                         var startX = 0f
                         detectVerticalDragGestures(
                             onDragStart = { startPos ->
@@ -365,6 +417,10 @@ fun PlayerScreen(
                 if (view.player !== player) {
                     view.player = player
                 }
+                val targetResize = if (inPipMode) AspectRatioFrameLayout.RESIZE_MODE_FIT else AspectMode.entries[aspectIdx].resizeMode
+                if (view.resizeMode != targetResize) {
+                    view.resizeMode = targetResize
+                }
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -389,19 +445,43 @@ fun PlayerScreen(
             }
         }
 
-        hudText?.let { label ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-            ) {
-                Text(label, color = playerFg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        if (!inPipMode) {
+            hudText?.let { label ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    Text(label, color = playerFg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
-        if (controlsVisible) {
+        if (!inPipMode && locked && showLockPrompt) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 18.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .border(1.dp, Palette.Accent, RoundedCornerShape(24.dp))
+                    .clickable {
+                        locked = false
+                        showLockPrompt = false
+                        controlsVisible = true
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(AppIcons.Unlock, contentDescription = "Unlock", tint = Palette.Accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Unlock controls", color = playerFg, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        if (!inPipMode && !locked && controlsVisible) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -453,14 +533,24 @@ fun PlayerScreen(
                             .clickable { speedIdx = (speedIdx + 1) % SPEEDS.size }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     )
-                    IconButton(onClick = { loopOne = !loopOne }) {
+                    IconButton(onClick = { loopOne = !loopOne }, modifier = Modifier.size(38.dp)) {
                         Icon(AppIcons.Loop, contentDescription = "Loop", tint = if (loopOne) Palette.Accent else playerFg)
                     }
-                    IconButton(onClick = { muted = !muted }) {
+                    IconButton(onClick = { muted = !muted }, modifier = Modifier.size(38.dp)) {
                         Icon(if (muted) AppIcons.VolumeOff else AppIcons.VolumeUp, contentDescription = "Mute", tint = if (muted) playerErr else playerFg)
                     }
-                    IconButton(onClick = { landscape = !landscape }) {
+                    IconButton(onClick = { landscape = !landscape }, modifier = Modifier.size(38.dp)) {
                         Icon(AppIcons.Rotate, contentDescription = "Rotate", tint = if (landscape) Palette.Accent else playerFg)
+                    }
+                    IconButton(
+                        onClick = {
+                            locked = true
+                            controlsVisible = false
+                            showLockPrompt = true
+                        },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(AppIcons.Lock, contentDescription = "Lock screen", tint = playerFg)
                     }
                 }
 
@@ -473,10 +563,51 @@ fun PlayerScreen(
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    aspectIdx = (aspectIdx + 1) % AspectMode.entries.size
+                                    hudText = AspectMode.entries[aspectIdx].label
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(AppIcons.Aspect, contentDescription = "Aspect ratio", tint = playerFg, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(AspectMode.entries[aspectIdx].label, color = playerFg, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showTracksDialog = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(AppIcons.Tracks, contentDescription = "Tracks", tint = playerFg, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Tracks", color = playerFg, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                        if (onRequestPip != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onRequestPip)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(AppIcons.Pip, contentDescription = "PiP", tint = playerFg, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("PiP", color = playerFg, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
                         if (!offlineMode && currentVideo.localFilePath == null) {
                             val pct = downloadingPaths[currentVideo.path]
                             val saved = OfflineStore.isSaved(context, currentVideo.name)
@@ -566,12 +697,13 @@ fun PlayerScreen(
                                 .size(56.dp)
                                 .clip(CircleShape)
                                 .background(Palette.Accent)
-                                .clickable { if (player.isPlaying) player.pause() else player.play() },
+                                .clickable { if (player.playWhenReady) player.pause() else player.play() },
                             contentAlignment = Alignment.Center,
                         ) {
+                            val showPause = isPlaying || (playWhenReady && isBuffering)
                             Icon(
-                                if (isPlaying) AppIcons.Pause else AppIcons.Play,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                if (showPause) AppIcons.Pause else AppIcons.Play,
+                                contentDescription = if (showPause) "Pause" else "Play",
                                 tint = Palette.AccentDark,
                                 modifier = Modifier.size(28.dp),
                             )
@@ -591,6 +723,101 @@ fun PlayerScreen(
                     }
                 }
             }
+        }
+
+        if (showTracksDialog) {
+            val vFmt = player.videoFormat
+            val resText = if (vFmt != null && vFmt.width > 0 && vFmt.height > 0) "${vFmt.width}x${vFmt.height}" else "Unknown"
+            val codecText = vFmt?.sampleMimeType?.substringAfter('/')?.uppercase() ?: "Auto"
+            val audioGroups = currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            val textGroups = currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            val textDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+
+            AlertDialog(
+                onDismissRequest = { showTracksDialog = false },
+                containerColor = Palette.Surface,
+                titleContentColor = Palette.Text,
+                textContentColor = Palette.Text,
+                title = { Text("Media & Tracks", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "Video: $resText · $codecText · ${formatBytes(currentVideo.size)}",
+                            color = Palette.Muted,
+                            fontSize = 12.sp,
+                        )
+                        if (audioGroups.isNotEmpty()) {
+                            Text("AUDIO", color = Palette.Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            audioGroups.forEachIndexed { gIdx, grp ->
+                                for (tIdx in 0 until grp.length) {
+                                    val fmt = grp.getTrackFormat(tIdx)
+                                    val selected = grp.isTrackSelected(tIdx)
+                                    val label = fmt.label ?: fmt.language?.uppercase() ?: "Audio Track ${gIdx + 1}.${tIdx + 1}"
+                                    Text(
+                                        text = if (selected) "● $label" else "○ $label",
+                                        color = if (selected) Palette.Accent else Palette.Text,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                                                    .addOverride(TrackSelectionOverride(grp.mediaTrackGroup, tIdx))
+                                                    .build()
+                                            }
+                                            .padding(vertical = 6.dp, horizontal = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                        Text("SUBTITLES", color = Palette.Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (textDisabled || textGroups.none { g -> (0 until g.length).any { g.isTrackSelected(it) } }) "● Off" else "○ Off",
+                            color = if (textDisabled || textGroups.none { g -> (0 until g.length).any { g.isTrackSelected(it) } }) Palette.Accent else Palette.Text,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                        .build()
+                                }
+                                .padding(vertical = 6.dp, horizontal = 8.dp),
+                        )
+                        textGroups.forEachIndexed { gIdx, grp ->
+                            for (tIdx in 0 until grp.length) {
+                                val fmt = grp.getTrackFormat(tIdx)
+                                val selected = !textDisabled && grp.isTrackSelected(tIdx)
+                                val label = fmt.label ?: fmt.language?.uppercase() ?: "Subtitles ${gIdx + 1}.${tIdx + 1}"
+                                Text(
+                                    text = if (selected) "● $label" else "○ $label",
+                                    color = if (selected) Palette.Accent else Palette.Text,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                                .addOverride(TrackSelectionOverride(grp.mediaTrackGroup, tIdx))
+                                                .build()
+                                        }
+                                        .padding(vertical = 6.dp, horizontal = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showTracksDialog = false }) { Text("Done", color = Palette.Accent) }
+                },
+            )
         }
     }
 }

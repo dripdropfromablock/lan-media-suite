@@ -42,6 +42,11 @@ try:
 except Exception:  # QR code button shows a clear message when missing
     qrcode = None
 
+try:
+    from win_tray import WinTray
+except Exception:
+    WinTray = None
+
 from common import (
     APP_VERSION, FROZEN, VidsbroCancelled, add_history, already_downloaded,
     download_app_update, download_url, download_vidsbro_folder,
@@ -232,8 +237,15 @@ class DownloaderApp:
         self._fw_check_busy = False
         self.history_win = None
         self.history_entries = []
+        self.history_displayed = []
         self.history_selected = None
+        self.history_search_var = None
         self.qr_win = None
+        self._queue_lock = threading.Lock()
+        self._queue_snapshot = {'paused': False, 'active': [], 'queued': [], 'failed': []}
+        self.tray = None
+        self._tray_notified = False
+        self._shutting_down = False
         self.update_latest = ''
         self.update_current = ''
         self.app_update = None
@@ -267,6 +279,8 @@ class DownloaderApp:
         self.root.after(120, self._init_server)
         self.root.after(1500, self._tick_server)
         self.root.after(1200, self._start_update_check)
+        self._init_tray()
+        self.root.bind('<Destroy>', self._on_root_destroy)
 
     def _center(self, w, h):
         sw = self.root.winfo_screenwidth()
@@ -777,6 +791,42 @@ class DownloaderApp:
             if sel_idx is not None and sel_idx < len(rows) and self._q_row_map:
                 self.queue_list.selection_set(sel_idx)
         self._sync_action_buttons()
+        self._sync_queue_snapshot()
+
+    def _sync_queue_snapshot(self):
+        with self._queue_lock:
+            self._queue_snapshot = {
+                'paused': bool(self.queue_paused),
+                'active': [
+                    {
+                        'id': str(rid),
+                        'url': run['url'],
+                        'kind': run['kind'],
+                        'percent': round(float(run.get('percent') or 0), 1),
+                        'speed': int(run.get('speed') or 0),
+                        'subfolder': run.get('subfolder') or '',
+                    }
+                    for rid, run in self.active_runs.items()
+                ],
+                'queued': [
+                    {
+                        'index': idx,
+                        'url': item['url'],
+                        'kind': self._link_kind(item['url']),
+                        'subfolder': item.get('subfolder') or '',
+                    }
+                    for idx, item in enumerate(self.queue)
+                ],
+                'failed': [
+                    {
+                        'index': idx,
+                        'url': item['url'],
+                        'kind': self._link_kind(item['url']),
+                        'subfolder': item.get('subfolder') or '',
+                    }
+                    for idx, item in enumerate(self.failed_queue)
+                ],
+            }
 
     def _move_queued(self, delta):
         sel = self.queue_list.curselection()
@@ -1218,6 +1268,10 @@ class DownloaderApp:
                         self._pump_queue()
                     if added:
                         self._set_status(f'Queued {added} link(s) from phone.', OK)
+                elif kind == 'queue_action':
+                    self._apply_remote_queue_action(data)
+                elif kind == 'tray_action':
+                    self._apply_tray_action(data)
                 elif kind == 'firewall_check':
                     self._fw_blocked = bool(data)
                     self._update_server_ui()
@@ -1271,6 +1325,8 @@ class DownloaderApp:
                 run['speed'] = speed
             if self.queue_visible:
                 self._refresh_queue_ui()
+            else:
+                self._sync_queue_snapshot()
 
             if len(self.active_runs) > 1:
                 avg_pct = sum(r['percent'] for r in self.active_runs.values()) / len(self.active_runs)
@@ -1556,6 +1612,61 @@ class DownloaderApp:
         self.events.put(('remote_enqueue', {'links': valid, 'subfolder': subfolder}))
         return len(valid)
 
+    def _get_queue_status(self):
+        with self._queue_lock:
+            snap = self._queue_snapshot
+            return {
+                'paused': snap['paused'],
+                'active': list(snap['active']),
+                'queued': list(snap['queued']),
+                'failed': list(snap['failed']),
+            }
+
+    def _on_remote_queue_action(self, action, item_id=None, index=None):
+        self.events.put(('queue_action', {'action': action, 'id': item_id, 'index': index}))
+        return True
+
+    def _apply_remote_queue_action(self, data):
+        action = str(data.get('action') or '')
+        if action == 'pause':
+            self.queue_paused = True
+            self._refresh_queue_ui()
+            self._set_status('Queue paused from phone.', MUTED)
+        elif action == 'resume':
+            self.queue_paused = False
+            self._refresh_queue_ui()
+            if not self._cancelling:
+                self._pump_queue()
+            self._set_status('Queue resumed from phone.', TEXT)
+        elif action == 'retry_failed':
+            self._retry_failed()
+        elif action == 'clear':
+            self._clear_queue()
+        elif action == 'cancel':
+            try:
+                rid = int(data.get('id'))
+            except (TypeError, ValueError):
+                return
+            run = self.active_runs.get(rid)
+            if run and run.get('cancel_event'):
+                run['cancel_event'].set()
+                self._set_status('Cancelling active download from phone...', TEXT)
+        elif action in ('remove', 'move_up', 'move_down'):
+            try:
+                idx = int(data.get('index'))
+            except (TypeError, ValueError):
+                return
+            if not (0 <= idx < len(self.queue)):
+                return
+            if action == 'remove':
+                self.queue.pop(idx)
+            elif action == 'move_up' and idx > 0:
+                self.queue[idx], self.queue[idx - 1] = self.queue[idx - 1], self.queue[idx]
+            elif action == 'move_down' and idx + 1 < len(self.queue):
+                self.queue[idx], self.queue[idx + 1] = self.queue[idx + 1], self.queue[idx]
+            save_queue(self.queue)
+            self._refresh_queue_ui()
+
     def _change_pin(self):
         val = simpledialog.askstring(
             'Phone pairing PIN',
@@ -1698,7 +1809,9 @@ class DownloaderApp:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             self.media_server = MediaServer(
                 self.output_dir, port=port, pin=self.server_pin,
-                on_enqueue=self._on_remote_enqueue).start()
+                on_enqueue=self._on_remote_enqueue,
+                get_queue_status=self._get_queue_status,
+                on_queue_action=self._on_remote_queue_action).start()
         except OSError as exc:
             self.media_server = None
             if not quiet:
@@ -1808,6 +1921,18 @@ class DownloaderApp:
         frame = tk.Frame(win, bg=BG, padx=16, pady=14)
         frame.pack(fill='both', expand=True)
 
+        search_row = tk.Frame(frame, bg=BG)
+        search_row.pack(fill='x', pady=(0, 8))
+        tk.Label(search_row, text='Search:', font=('Segoe UI', 9), bg=BG, fg=MUTED).pack(side='left', padx=(0, 8))
+        self.history_search_var = tk.StringVar()
+        search_entry = tk.Entry(
+            search_row, textvariable=self.history_search_var, font=('Segoe UI', 9),
+            bg=FIELD, fg=TEXT, insertbackground=TEXT, selectbackground=SELECT_BG,
+            relief='flat', highlightthickness=1, highlightbackground=BORDER,
+            highlightcolor=ACCENT)
+        search_entry.pack(side='left', fill='x', expand=True, ipady=4)
+        self.history_search_var.trace_add('write', lambda *_: self._fill_history_list())
+
         list_frame = tk.Frame(frame, bg=BG)
         list_frame.pack(fill='both', expand=True)
         self.history_list = tk.Listbox(
@@ -1856,11 +1981,22 @@ class DownloaderApp:
         if self.history_win is None or not self.history_win.winfo_exists():
             return
         self.history_entries = load_history()
+        query = (self.history_search_var.get().strip().lower() if self.history_search_var is not None else '')
+        if query:
+            self.history_displayed = [
+                item for item in self.history_entries
+                if query in str(item.get('name') or '').lower()
+                or query in str(item.get('url') or '').lower()
+                or query in str(item.get('path') or '').lower()
+            ]
+        else:
+            self.history_displayed = list(self.history_entries)
         self.history_list.delete(0, 'end')
         self.history_selected = None
-        if not self.history_entries:
-            self.history_list.insert('end', '  No downloads yet.')
-        for item in self.history_entries:
+        if not self.history_displayed:
+            msg = '  No matching history entries.' if query and self.history_entries else '  No downloads yet.'
+            self.history_list.insert('end', msg)
+        for item in self.history_displayed:
             ok = item.get('status') == 'saved'
             label = str(item.get('name') or item.get('url') or '')
             if len(label) > 52:
@@ -1877,11 +2013,11 @@ class DownloaderApp:
 
     def _on_history_select(self, _event=None):
         selection = self.history_list.curselection()
-        if not selection or selection[0] >= len(self.history_entries):
+        if not selection or selection[0] >= len(self.history_displayed):
             self.history_selected = None
             self._history_show_details('')
             return
-        entry = self.history_entries[selection[0]]
+        entry = self.history_displayed[selection[0]]
         self.history_selected = entry
         lines = [f"{entry.get('time', '')}   {'Saved' if entry.get('status') == 'saved' else 'Failed'}"]
         if entry.get('url'):
@@ -2085,8 +2221,7 @@ class DownloaderApp:
         self._app_updating = False
         try:
             launch_windows_self_update(new_exe, Path(sys.executable))
-            self._stop_server()
-            self.root.destroy()
+            self._quit_app()
         except Exception as exc:
             self.update_btn.config(state='normal', text='Update ready')
             self._set_status(f'Could not launch updater: {exc}', ERR)
@@ -2097,9 +2232,48 @@ class DownloaderApp:
         self.update_btn.config(state='normal', text=f'Update {tag}')
         self._set_status(f'Update download failed: {msg}', ERR)
 
-    def _on_close(self):
+    def _init_tray(self):
+        if WinTray is None:
+            return
+        tray = WinTray('Media Downloader', lambda act: self.events.put(('tray_action', act)))
+        if tray.start():
+            self.tray = tray
+
+    def _apply_tray_action(self, action):
+        if action == 'show':
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        elif action == 'toggle_server':
+            self._toggle_server()
+        elif action == 'toggle_pause':
+            self._toggle_pause_queue()
+        elif action == 'quit':
+            self._quit_app()
+
+    def _on_root_destroy(self, event):
+        if event.widget is self.root and not self._shutting_down:
+            self._shutting_down = True
+            if self.tray is not None:
+                self.tray.stop()
+                self.tray = None
+
+    def _quit_app(self):
+        self._shutting_down = True
+        if self.tray is not None:
+            self.tray.stop()
+            self.tray = None
         self._stop_server()
         self.root.destroy()
+
+    def _on_close(self):
+        if self.tray is not None and (self._own_server_alive() or self.downloading or self.queue):
+            self.root.withdraw()
+            if not self._tray_notified:
+                self._tray_notified = True
+                notify('Media Downloader', 'Minimized to tray. Right-click tray icon to open or quit.')
+            return
+        self._quit_app()
 
 
 def main():

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,12 +35,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -256,12 +259,19 @@ fun BrowserScreen(
     offlineCount: Int,
     sortMode: SortMode,
     downloadingPaths: Map<String, Int>,
+    pcQueueCount: Int,
+    queueControlEnabled: Boolean,
+    watchRevision: Int,
     onToggleGrid: () -> Unit,
     onCycleSort: () -> Unit,
     onToggleOffline: () -> Unit,
     onOpenSendLink: () -> Unit,
+    onOpenPcQueue: () -> Unit,
     onDownloadVideo: (MediaFile) -> Unit,
     onDeleteVideo: (MediaFile) -> Unit,
+    onBatchDownload: (List<MediaFile>) -> Unit,
+    onBatchDelete: (List<MediaFile>) -> Unit,
+    onRenameVideo: (MediaFile) -> Unit,
     onRefresh: () -> Unit,
     onNavigatePath: (String) -> Unit,
     onSwitchServer: () -> Unit,
@@ -271,6 +281,8 @@ fun BrowserScreen(
     val context = LocalContext.current
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectionMode by remember(listing?.path, offlineMode) { mutableStateOf(false) }
+    var selectedPaths by remember(listing?.path, offlineMode) { mutableStateOf<Set<String>>(emptySet()) }
     var previewVideo by remember { mutableStateOf<MediaFile?>(null) }
     var previewScrub by remember { mutableStateOf<Float?>(null) }
     var previewAtTop by remember { mutableStateOf(true) }
@@ -294,6 +306,18 @@ fun BrowserScreen(
     val otherFiles = remember(listing, searchQuery) {
         val q = searchQuery.trim()
         listing?.files.orEmpty().filter { !it.video && (q.isEmpty() || it.name.contains(q, ignoreCase = true)) }
+    }
+    val continueItems = remember(videos, watchRevision) {
+        videos.mapNotNull { v ->
+            WatchProgress.get(context, v)?.let { (pos, dur) -> Triple(v, pos, dur) }
+        }
+    }
+    val unsavedInFolder = remember(videos, offlineMode, downloadingPaths) {
+        if (offlineMode) emptyList()
+        else videos.filter { it.path !in downloadingPaths && !OfflineStore.isSaved(context, it.name) }
+    }
+    val selectedVideos = remember(videos, selectedPaths) {
+        videos.filter { it.path in selectedPaths }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Palette.Bg).statusBarsPadding()) {
@@ -371,11 +395,12 @@ fun BrowserScreen(
                 }
             }
 
-            // Sort + Offline compact bar
+            // Sort + Offline + Queue + Select compact scrollable bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Palette.Surface)
+                    .horizontalScroll(rememberScrollState())
                     .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -416,6 +441,74 @@ fun BrowserScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
+                    }
+                }
+                if (!offlineMode && queueControlEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (pcQueueCount > 0) Palette.Accent.copy(alpha = 0.16f) else Palette.Card)
+                            .border(1.dp, if (pcQueueCount > 0) Palette.Accent else Palette.Border, RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenPcQueue)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            AppIcons.QueueList,
+                            contentDescription = null,
+                            tint = if (pcQueueCount > 0) Palette.Accent else Palette.Muted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (pcQueueCount > 0) "PC Queue ($pcQueueCount)" else "PC Queue",
+                            color = if (pcQueueCount > 0) Palette.Accent else Palette.Text,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                if (videos.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selectionMode) Palette.Accent.copy(alpha = 0.16f) else Palette.Card)
+                            .border(1.dp, if (selectionMode) Palette.Accent else Palette.Border, RoundedCornerShape(8.dp))
+                            .clickable {
+                                selectionMode = !selectionMode
+                                if (!selectionMode) selectedPaths = emptySet()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            AppIcons.SelectBox,
+                            contentDescription = null,
+                            tint = if (selectionMode) Palette.Accent else Palette.Muted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (selectionMode) "Selecting" else "Select",
+                            color = if (selectionMode) Palette.Accent else Palette.Text,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                }
+                if (unsavedInFolder.isNotEmpty() && !selectionMode) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Palette.Card)
+                            .border(1.dp, Palette.Border, RoundedCornerShape(8.dp))
+                            .clickable { onBatchDownload(unsavedInFolder) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(AppIcons.Download, contentDescription = null, tint = Palette.Accent, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Save all (${unsavedInFolder.size})", color = Palette.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -508,11 +601,46 @@ fun BrowserScreen(
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
-                    contentPadding = PaddingValues(12.dp),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 12.dp,
+                        bottom = if (selectionMode) 88.dp else 12.dp,
+                    ),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
+                    if (!selectionMode && searchQuery.isBlank() && continueItems.isNotEmpty()) {
+                        item(span = { GridItemSpan(columns) }) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                                Text(
+                                    "Continue Watching",
+                                    color = Palette.Text,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    continueItems.forEach { (video, pos, dur) ->
+                                        ContinueCard(
+                                            serverUrl = serverUrl,
+                                            video = video,
+                                            frac = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                                            leftLabel = "${formatDuration((dur - pos).coerceAtLeast(0L))} left",
+                                            onTap = { onOpenVideo(video, videos) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (filteredDirs.isNotEmpty()) {
                         item(span = { GridItemSpan(columns) }) {
                             FlowRow(
@@ -561,10 +689,11 @@ fun BrowserScreen(
                     }
 
                     items(videos, key = { it.path }) { video ->
-                        val watch = remember(video.path, video.size) { WatchProgress.get(context, video) }
+                        val watch = remember(video.path, video.size, watchRevision) { WatchProgress.get(context, video) }
                         val savedLocal = remember(video.name, offlineMode, downloadingPaths) {
                             offlineMode || video.localFilePath != null || OfflineStore.isSaved(context, video.name)
                         }
+                        val isSelected = video.path in selectedPaths
                         VideoCard(
                             serverUrl = serverUrl,
                             video = video,
@@ -573,7 +702,15 @@ fun BrowserScreen(
                             savedLocal = savedLocal,
                             downloadPct = downloadingPaths[video.path],
                             watchFrac = watch?.let { (p, d) -> (p.toFloat() / d.toFloat()).coerceIn(0f, 1f) },
-                            onTap = { onOpenVideo(video, videos) },
+                            selectionMode = selectionMode,
+                            selected = isSelected,
+                            onTap = {
+                                if (selectionMode) {
+                                    selectedPaths = if (isSelected) selectedPaths - video.path else selectedPaths + video.path
+                                } else {
+                                    onOpenVideo(video, videos)
+                                }
+                            },
                             onDownload = { onDownloadVideo(video) },
                             onDelete = { onDeleteVideo(video) },
                             onPreviewStart = { top ->
@@ -626,6 +763,136 @@ fun BrowserScreen(
                 showAtTop = previewAtTop,
             )
         }
+
+        if (selectionMode) {
+            val allSelected = selectedPaths.size == videos.size && videos.isNotEmpty()
+            val unsavedSelected = selectedVideos.filter {
+                !offlineMode && it.path !in downloadingPaths && !OfflineStore.isSaved(context, it.name)
+            }
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Palette.Surface)
+                    .border(1.dp, Palette.Border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${selectedVideos.size}",
+                    color = Palette.Text,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+                TextButton(onClick = {
+                    selectedPaths = if (allSelected) emptySet() else videos.map { it.path }.toSet()
+                }) {
+                    Text(if (allSelected) "None" else "All", color = Palette.Accent, fontSize = 12.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                if (unsavedSelected.isNotEmpty()) {
+                    IconButton(onClick = {
+                        onBatchDownload(unsavedSelected)
+                        selectionMode = false
+                        selectedPaths = emptySet()
+                    }) {
+                        Icon(AppIcons.Download, contentDescription = "Save offline", tint = Palette.Accent, modifier = Modifier.size(20.dp))
+                    }
+                }
+                if (!offlineMode && selectedVideos.size == 1) {
+                    IconButton(onClick = {
+                        val one = selectedVideos.first()
+                        selectionMode = false
+                        selectedPaths = emptySet()
+                        onRenameVideo(one)
+                    }) {
+                        Icon(AppIcons.Edit, contentDescription = "Rename", tint = Palette.Text, modifier = Modifier.size(19.dp))
+                    }
+                }
+                if (selectedVideos.isNotEmpty()) {
+                    IconButton(onClick = {
+                        val batch = selectedVideos
+                        selectionMode = false
+                        selectedPaths = emptySet()
+                        onBatchDelete(batch)
+                    }) {
+                        Icon(AppIcons.Trash, contentDescription = "Delete selected", tint = Palette.Err, modifier = Modifier.size(20.dp))
+                    }
+                }
+                TextButton(onClick = {
+                    selectionMode = false
+                    selectedPaths = emptySet()
+                }) {
+                    Text("Done", color = Palette.Text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueCard(
+    serverUrl: String,
+    video: MediaFile,
+    frac: Float,
+    leftLabel: String,
+    onTap: () -> Unit,
+) {
+    val thumbUrl = remember(serverUrl, video.path, video.localFilePath) {
+        video.localFilePath ?: LanClient.buildUrl(serverUrl, video.path, "thumb=1")
+    }
+    var bmp by remember(thumbUrl) { mutableStateOf<Bitmap?>(ThumbLoader.cached(thumbUrl)) }
+    LaunchedEffect(thumbUrl) {
+        if (bmp == null) ThumbLoader.load(thumbUrl) { bmp = it }
+    }
+    Column(
+        modifier = Modifier
+            .width(164.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Palette.Surface)
+            .border(1.dp, Palette.Border, RoundedCornerShape(10.dp))
+            .clickable(onClick = onTap),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .background(Palette.Card),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp!!.asImageBitmap(),
+                    contentDescription = video.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(AppIcons.Play, contentDescription = null, tint = Palette.Muted, modifier = Modifier.size(24.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(Palette.Bg.copy(alpha = 0.65f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(frac)
+                        .height(3.dp)
+                        .background(Palette.Accent),
+                )
+            }
+        }
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Text(video.name, color = Palette.Text, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+            Text(leftLabel, color = Palette.Accent, fontSize = 10.sp)
+        }
     }
 }
 
@@ -638,6 +905,8 @@ private fun VideoCard(
     savedLocal: Boolean,
     downloadPct: Int?,
     watchFrac: Float?,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
     onTap: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
@@ -659,61 +928,68 @@ private fun VideoCard(
     val screenHeightPx = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
     var cardTopY by remember { mutableStateOf(0f) }
 
-    val gestureMod = Modifier
-        .onGloballyPositioned { coords -> cardTopY = coords.positionInRoot().y }
-        .pointerInput(video.path) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val startPos = down.position
-                var quickTapped = false
-                var cancelledByScroll = false
+    val gestureMod = if (selectionMode) {
+        Modifier.clickable(onClick = onTap)
+    } else {
+        Modifier
+            .onGloballyPositioned { coords -> cardTopY = coords.positionInRoot().y }
+            .pointerInput(video.path, selectionMode) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    var quickTapped = false
+                    var cancelledByScroll = false
 
-                // Wait up to 180ms: release => tap, large move => grid scroll, hold => live preview.
-                val held = withTimeoutOrNull(180L) {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: continue
-                        if (change.changedToUpIgnoreConsumed()) {
-                            quickTapped = true
-                            break
+                    // Wait up to 180ms: release => tap, large move => grid scroll, hold => live preview.
+                    val held = withTimeoutOrNull(180L) {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: continue
+                            if (change.changedToUpIgnoreConsumed()) {
+                                quickTapped = true
+                                break
+                            }
+                            if ((change.position - startPos).getDistance() > viewConfiguration.touchSlop) {
+                                cancelledByScroll = true
+                                break
+                            }
                         }
-                        if ((change.position - startPos).getDistance() > viewConfiguration.touchSlop) {
-                            cancelledByScroll = true
-                            break
-                        }
+                    } == null
+
+                    if (quickTapped) {
+                        onTap()
+                        return@awaitEachGesture
                     }
-                } == null
-
-                if (quickTapped) {
-                    onTap()
-                    return@awaitEachGesture
-                }
-                if (cancelledByScroll || !held) {
-                    return@awaitEachGesture
-                }
-
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                val showAtTop = (cardTopY + startPos.y) > screenHeightPx * 0.45f
-                onPreviewStart(showAtTop)
-                var hasScrubbed = false
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        change.consume()
-                        if (!change.pressed) break
-                        val dx = change.position.x - startPos.x
-                        if (hasScrubbed || kotlin.math.abs(dx) > viewConfiguration.touchSlop) {
-                            hasScrubbed = true
-                            val frac = (0.15f + dx / 420f).coerceIn(0f, 1f)
-                            onPreviewScrub(frac)
-                        }
+                    if (cancelledByScroll || !held) {
+                        return@awaitEachGesture
                     }
-                } finally {
-                    onPreviewEnd()
+
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val showAtTop = (cardTopY + startPos.y) > screenHeightPx * 0.45f
+                    onPreviewStart(showAtTop)
+                    var hasScrubbed = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (!change.pressed) break
+                            val dx = change.position.x - startPos.x
+                            if (hasScrubbed || kotlin.math.abs(dx) > viewConfiguration.touchSlop) {
+                                hasScrubbed = true
+                                val frac = (0.15f + dx / 420f).coerceIn(0f, 1f)
+                                onPreviewScrub(frac)
+                            }
+                        }
+                    } finally {
+                        onPreviewEnd()
+                    }
                 }
             }
-        }
+    }
+
+    val cardBorder = if (selected) Palette.Accent else Palette.Border
+    val borderWidth = if (selected) 2.dp else 1.dp
 
     if (gridMode) {
         Column(
@@ -721,7 +997,7 @@ private fun VideoCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(Palette.Surface)
-                .border(1.dp, Palette.Border, RoundedCornerShape(12.dp))
+                .border(borderWidth, cardBorder, RoundedCornerShape(12.dp))
                 .then(gestureMod),
         ) {
             Box(
@@ -740,6 +1016,22 @@ private fun VideoCard(
                     )
                 } else {
                     Icon(AppIcons.Play, contentDescription = null, tint = Palette.Muted, modifier = Modifier.size(30.dp))
+                }
+                if (selectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Palette.Accent else Palette.Bg.copy(alpha = 0.72f))
+                            .border(1.5.dp, if (selected) Palette.Accent else Palette.Text, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (selected) {
+                            Icon(AppIcons.Check, contentDescription = "Selected", tint = Palette.AccentDark, modifier = Modifier.size(13.dp))
+                        }
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -808,7 +1100,7 @@ private fun VideoCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(Palette.Surface)
-                .border(1.dp, Palette.Border, RoundedCornerShape(12.dp))
+                .border(borderWidth, cardBorder, RoundedCornerShape(12.dp))
                 .padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1023,7 +1315,7 @@ fun SendLinksDialog(
 
 @Composable
 fun DeleteConfirmDialog(
-    video: MediaFile,
+    videos: List<MediaFile>,
     offlineMode: Boolean,
     initialPin: String,
     pinRequired: Boolean,
@@ -1033,6 +1325,8 @@ fun DeleteConfirmDialog(
     onConfirm: (pin: String) -> Unit,
 ) {
     var pinText by remember(initialPin) { mutableStateOf(initialPin) }
+    val count = videos.size
+    val singleName = videos.firstOrNull()?.name.orEmpty()
 
     AlertDialog(
         onDismissRequest = { if (!deleting) onDismiss() },
@@ -1041,7 +1335,12 @@ fun DeleteConfirmDialog(
         textContentColor = Palette.Text,
         title = {
             Text(
-                if (offlineMode) "Remove Offline Copy" else "Delete on PC",
+                when {
+                    offlineMode && count > 1 -> "Remove $count Offline Copies"
+                    offlineMode -> "Remove Offline Copy"
+                    count > 1 -> "Delete $count Files on PC"
+                    else -> "Delete on PC"
+                },
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -1049,8 +1348,12 @@ fun DeleteConfirmDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    if (offlineMode) "Remove \"${video.name}\" from this phone?"
-                    else "Move \"${video.name}\" to the PC Recycle Bin?",
+                    when {
+                        offlineMode && count > 1 -> "Remove $count selected videos from this phone?"
+                        offlineMode -> "Remove \"$singleName\" from this phone?"
+                        count > 1 -> "Move $count selected files to the PC Recycle Bin?"
+                        else -> "Move \"$singleName\" to the PC Recycle Bin?"
+                    },
                     color = Palette.Muted,
                     fontSize = 13.sp,
                 )
@@ -1086,6 +1389,264 @@ fun DeleteConfirmDialog(
             TextButton(onClick = onDismiss, enabled = !deleting) {
                 Text("Cancel", color = Palette.Muted)
             }
+        },
+    )
+}
+
+@Composable
+fun RenameMoveDialog(
+    video: MediaFile,
+    initialPin: String,
+    pinRequired: Boolean,
+    busy: Boolean,
+    error: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (newPath: String, pin: String) -> Unit,
+) {
+    val defaultRel = remember(video.path) {
+        runCatching { java.net.URLDecoder.decode(video.path.trimStart('/'), "UTF-8") }.getOrDefault(video.name)
+    }
+    var pathText by remember(video.path) { mutableStateOf(defaultRel) }
+    var pinText by remember(initialPin) { mutableStateOf(initialPin) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = Palette.Surface,
+        titleContentColor = Palette.Text,
+        textContentColor = Palette.Text,
+        title = { Text("Rename or Move on PC", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Use \"Subfolder/filename.mp4\" to move into a subfolder.", color = Palette.Muted, fontSize = 12.sp)
+                DialogField(
+                    value = pathText,
+                    onValueChange = { pathText = it },
+                    placeholder = "filename.mp4",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (pinRequired || error != null) {
+                    DialogField(
+                        value = pinText,
+                        onValueChange = { pinText = it.filter(Char::isDigit).take(6) },
+                        placeholder = "4-digit PC PIN",
+                        keyboardType = KeyboardType.Number,
+                        errorHighlight = error != null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (error != null) {
+                    Text(error, color = Palette.Err, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(pathText.trim(), pinText.trim()) },
+                enabled = !busy && pathText.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.Accent, contentColor = Palette.AccentDark),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Palette.AccentDark)
+                } else {
+                    Text("Save", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel", color = Palette.Muted) }
+        },
+    )
+}
+
+@Composable
+fun PcQueueDialog(
+    queueStatus: PcQueueStatus?,
+    loading: Boolean,
+    error: String?,
+    initialPin: String,
+    pinRequired: Boolean,
+    onRefresh: (pin: String) -> Unit,
+    onAction: (action: String, id: String?, index: Int?, pin: String) -> Unit,
+    onOpenSendLink: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var pinText by remember(initialPin) { mutableStateOf(initialPin) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Palette.Surface,
+        titleContentColor = Palette.Text,
+        textContentColor = Palette.Text,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("PC Queue", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = onOpenSendLink) {
+                    Text("+ Add Links", color = Palette.Accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (error != null) {
+                    Text(error, color = Palette.Err, fontSize = 12.sp)
+                }
+                if ((pinRequired && queueStatus == null) || error != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        DialogField(
+                            value = pinText,
+                            onValueChange = { pinText = it.filter(Char::isDigit).take(6) },
+                            placeholder = "PC PIN",
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = { onRefresh(pinText.trim()) }) {
+                            Text("Unlock", color = Palette.Accent, fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (queueStatus == null && loading) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Palette.Accent, modifier = Modifier.size(24.dp))
+                    }
+                } else if (queueStatus != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onAction(if (queueStatus.paused) "resume" else "pause", null, null, pinText.trim())
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(if (queueStatus.paused) "Resume" else "Pause", color = Palette.Text, fontSize = 12.sp)
+                        }
+                        if (queueStatus.failed.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { onAction("retry_failed", null, null, pinText.trim()) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text("Retry (${queueStatus.failed.size})", color = Palette.Accent, fontSize = 12.sp)
+                            }
+                        }
+                        if (queueStatus.queued.isNotEmpty()) {
+                            TextButton(onClick = { onAction("clear", null, null, pinText.trim()) }) {
+                                Text("Clear", color = Palette.Muted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    if (queueStatus.active.isEmpty() && queueStatus.queued.isEmpty() && queueStatus.failed.isEmpty()) {
+                        Text("PC download queue is empty.", color = Palette.Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+
+                    queueStatus.active.forEach { act ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Palette.Card)
+                                .border(1.dp, Palette.Border, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    act.url.removePrefix("https://").removePrefix("http://"),
+                                    color = Palette.Text,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "${act.percent.toInt()}%" + if (act.speed > 0) " · ${formatBytes(act.speed)}/s" else "",
+                                    color = Palette.Accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { (act.percent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                                color = Palette.Accent,
+                                trackColor = Palette.Border,
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    if (act.subfolder.isNotEmpty()) "${act.kind} -> ${act.subfolder}" else act.kind,
+                                    color = Palette.Muted,
+                                    fontSize = 10.sp,
+                                )
+                                Text(
+                                    "Cancel",
+                                    color = Palette.Err,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable { onAction("cancel", act.id, null, pinText.trim()) },
+                                )
+                            }
+                        }
+                    }
+
+                    queueStatus.queued.forEach { q ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Palette.Card)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    q.url.removePrefix("https://").removePrefix("http://"),
+                                    color = Palette.Text,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (q.subfolder.isNotEmpty()) {
+                                    Text("-> ${q.subfolder}", color = Palette.Muted, fontSize = 10.sp)
+                                }
+                            }
+                            Text(
+                                "Rm",
+                                color = Palette.Err,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.clickable { onAction("remove", null, q.index, pinText.trim()) }.padding(6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onRefresh(pinText.trim()) }) {
+                Text("Refresh", color = Palette.Accent)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = Palette.Muted) }
         },
     )
 }

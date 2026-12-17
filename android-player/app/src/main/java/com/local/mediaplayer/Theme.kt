@@ -251,4 +251,12 @@ object AppIcons {
             )
         }
     }
+    val Lock by lazy { icon("lock") { stroked("M 5 11 H 19 V 21 H 5 Z M 8 11 V 7 C 8 4.8 9.8 3 12 3 C 14.2 3 16 4.8 16 7 V 11") } }
+    val Unlock by lazy { icon("unlock") { stroked("M 5 11 H 19 V 21 H 5 Z M 8 11 V 7 C 8 4.8 9.8 3 12 3 C 14.2 3 16 4.8 16 7") } }
+    val Edit by lazy { icon("edit") { stroked("M 12 20 H 21 M 16.5 3.5 L 20.5 7.5 L 7 21 H 3 V 17 Z") } }
+    val Aspect by lazy { icon("aspect") { stroked("M 3 5 H 21 V 19 H 3 Z M 7 9 H 10 V 9 M 7 9 V 12 M 17 15 H 14 M 17 15 V 12") } }
+    val Pip by lazy { icon("pip") { stroked("M 3 5 H 21 V 19 H 3 Z M 13 11 H 19 V 16 H 13 Z") } }
+    val Tracks by lazy { icon("tracks") { stroked("M 3 6 H 21 V 18 H 3 Z M 7 10 H 11 M 7 14 H 13 M 15 10 H 17 M 15 14 H 17") } }
+    val QueueList by lazy { icon("queue") { stroked("M 4 6 H 16 M 4 12 H 16 M 4 18 H 12 M 17 15 L 20 18 L 23 15 M 20 10 V 18") } }
+    val SelectBox by lazy { icon("select") { stroked("M 5 3 H 19 C 20.1 3 21 3.9 21 5 V 19 C 21 20.1 20.1 21 19 21 H 5 C 3.9 21 3 20.1 3 19 V 5 C 3 3.9 3.9 3 5 3 Z M 8 12 L 11 15 L 16 9") } }
 }
