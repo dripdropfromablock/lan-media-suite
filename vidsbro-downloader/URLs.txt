@@ -1,0 +1,4 @@
+# Add one video link per line.
+# Lines that start with # are ignored.
+# Example:
+# https://vidsbro.com/d/xxxxxxxxxxxx

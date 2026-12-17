@@ -1,0 +1,5 @@
+yt-dlp
+requests
+tkinterdnd2
+qrcode
+winotify

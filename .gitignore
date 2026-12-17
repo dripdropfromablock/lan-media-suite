@@ -1,0 +1,34 @@
+# Local workspace & assistant files
+.cloud-attachments/
+.freebuff/
+HANDOFF.md
+Thumbs.db
+.DS_Store
+
+# Python & PyInstaller build/runtime artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+vidsbro-downloader/build/
+vidsbro-downloader/dist/
+*.exe
+*.log
+session_log.txt
+downloads/
+settings.json
+history.json
+queue.json
+
+# Android / Gradle / IDE build outputs & local SDK path
+android-player/.gradle/
+android-player/.kotlin/
+android-player/build/
+android-player/app/build/
+android-player/local.properties
+android-player/.idea/
+*.apk
+*.ap_
+*.aab
+*.iml
