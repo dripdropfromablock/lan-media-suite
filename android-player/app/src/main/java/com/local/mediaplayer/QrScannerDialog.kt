@@ -239,7 +239,7 @@ fun QrScannerOverlay(
                 contentAlignment = Alignment.Center,
             ) {
                 if (camError != null) {
-                    Text(camError!!, color = Palette.Err, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                    Text(camError!!, color = Color(0xFFFCA5A5), fontSize = 13.sp, modifier = Modifier.padding(16.dp))
                 } else {
                     AndroidView(
                         factory = { ctx ->

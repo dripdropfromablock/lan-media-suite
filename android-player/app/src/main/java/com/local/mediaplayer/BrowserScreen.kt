@@ -88,6 +88,7 @@ fun ConnectScreen(
     onScanWifi: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onOpenOffline: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     var urlInput by remember(initialUrl) { mutableStateOf(initialUrl.ifBlank { "http://192.168." }) }
 
@@ -99,7 +100,16 @@ fun ConnectScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("LAN Media", color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("LAN Media", color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onOpenSettings) {
+                Icon(AppIcons.Settings, contentDescription = "Settings", tint = Palette.Muted)
+            }
+        }
         Spacer(Modifier.height(6.dp))
         Text(
             "Connect to Media Downloader on your PC over Wi-Fi. No internet required.",
@@ -256,6 +266,7 @@ fun BrowserScreen(
     onNavigatePath: (String) -> Unit,
     onSwitchServer: () -> Unit,
     onOpenVideo: (MediaFile, List<MediaFile>) -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
     var showSearch by remember { mutableStateOf(false) }
@@ -336,21 +347,27 @@ fun BrowserScreen(
                     }
                 }
                 if (!offlineMode && serverUrl.isNotBlank()) {
-                    IconButton(onClick = onOpenSendLink) {
+                    IconButton(onClick = onOpenSendLink, modifier = Modifier.size(40.dp)) {
                         Icon(AppIcons.Send, contentDescription = "Send link to PC", tint = Palette.Accent)
                     }
                 }
-                IconButton(onClick = {
-                    showSearch = !showSearch
-                    if (!showSearch) searchQuery = ""
-                }) {
+                IconButton(
+                    onClick = {
+                        showSearch = !showSearch
+                        if (!showSearch) searchQuery = ""
+                    },
+                    modifier = Modifier.size(40.dp),
+                ) {
                     Icon(if (showSearch) AppIcons.Close else AppIcons.Search, contentDescription = "Search", tint = Palette.Text)
                 }
-                IconButton(onClick = onToggleGrid) {
+                IconButton(onClick = onToggleGrid, modifier = Modifier.size(40.dp)) {
                     Icon(if (gridMode) AppIcons.ListView else AppIcons.Grid, contentDescription = "View", tint = Palette.Text)
                 }
-                IconButton(onClick = onRefresh) {
+                IconButton(onClick = onRefresh, modifier = Modifier.size(40.dp)) {
                     Icon(AppIcons.Refresh, contentDescription = "Refresh", tint = Palette.Text)
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(40.dp)) {
+                    Icon(AppIcons.Settings, contentDescription = "Settings", tint = Palette.Muted)
                 }
             }
 
@@ -1056,10 +1073,10 @@ fun DeleteConfirmDialog(
             Button(
                 onClick = { onConfirm(pinText.trim()) },
                 enabled = !deleting,
-                colors = ButtonDefaults.buttonColors(containerColor = Palette.Err, contentColor = Palette.AccentDark),
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.Err, contentColor = Palette.ErrInk),
             ) {
                 if (deleting) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Palette.AccentDark)
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Palette.ErrInk)
                 } else {
                     Text(if (offlineMode) "Remove" else "Delete", fontWeight = FontWeight.SemiBold)
                 }

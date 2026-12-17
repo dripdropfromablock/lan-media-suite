@@ -187,7 +187,7 @@ fun FloatingVideoPreview(
                         durationMs > 0 -> "${formatDuration(positionMs)} / ${formatDuration(durationMs)}"
                         else -> "Loading preview..."
                     }
-                    Text(timeText, color = if (failed) Palette.Err else Palette.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Text(timeText, color = if (failed) Color(0xFFFCA5A5) else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             }
 

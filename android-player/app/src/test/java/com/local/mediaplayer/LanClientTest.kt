@@ -1,6 +1,7 @@
 package com.local.mediaplayer
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -88,5 +89,54 @@ class LanClientTest {
         assertEquals(listOf(b, c, a), LanClient.sortMediaFiles(items, SortMode.NEWEST))
         assertEquals(listOf(b, a, c), LanClient.sortMediaFiles(items, SortMode.NAME))
         assertEquals(listOf(c, a, b), LanClient.sortMediaFiles(items, SortMode.SIZE))
+    }
+
+    @Test
+    fun appPrefsDisablesVolumeGestureByDefault() {
+        val defaults = AppPrefs()
+        assertFalse(defaults.volumeGestureEnabled)
+        assertTrue(defaults.brightnessGestureEnabled)
+        assertTrue(defaults.doubleTapSeekEnabled)
+        assertTrue(defaults.autoPlayNext)
+        assertEquals(1, defaults.defaultSpeedIndex)
+        assertTrue(defaults.autoCheckUpdates)
+    }
+
+    @Test
+    fun semverAndGithubReleaseParserWorkAccurately() {
+        assertTrue(parseSemver("v0.2.0") > parseSemver("0.2.0-alpha"))
+        assertTrue(parseSemver("0.2.0-alpha") > parseSemver("v0.1.0-alpha"))
+        assertTrue(isTrustedUpdateUrl("https://github.com/dripdropfromablock/lan-media-suite/releases/download/v0.2.0/LAN-Media.apk"))
+        assertFalse(isTrustedUpdateUrl("http://github.com/a/b.apk"))
+        assertFalse(isTrustedUpdateUrl("https://evil.example.com/a.apk"))
+
+        val json = """
+            [
+              {
+                "tag_name": "v0.3.0-alpha",
+                "draft": true,
+                "assets": [{"name": "LAN-Media-v0.3.0-alpha.apk", "browser_download_url": "https://github.com/dripdropfromablock/lan-media-suite/releases/download/v0.3.0-alpha/LAN-Media.apk", "size": 1234}]
+              },
+              {
+                "tag_name": "v0.2.5-alpha",
+                "draft": false,
+                "html_url": "https://github.com/dripdropfromablock/lan-media-suite/releases/tag/v0.2.5-alpha",
+                "assets": [
+                  {"name": "VidsbroDownloader.exe", "browser_download_url": "https://github.com/dripdropfromablock/lan-media-suite/releases/download/v0.2.5-alpha/VidsbroDownloader.exe", "size": 999},
+                  {"name": "LAN-Media-v0.2.5-alpha.apk", "browser_download_url": "https://github.com/dripdropfromablock/lan-media-suite/releases/download/v0.2.5-alpha/LAN-Media-v0.2.5-alpha.apk", "size": 3300000, "digest": "sha256:abcdef0123456789"}
+                ]
+              },
+              {
+                "tag_name": "v0.1.0-alpha",
+                "draft": false,
+                "assets": [{"name": "LAN-Media-v0.1.0-alpha.apk", "browser_download_url": "https://github.com/dripdropfromablock/lan-media-suite/releases/download/v0.1.0-alpha/LAN-Media.apk", "size": 3200000}]
+              }
+            ]
+        """.trimIndent()
+        val picked = parseGithubReleaseUpdate(json, "0.2.0-alpha")
+        assertEquals("v0.2.5-alpha", picked?.tag)
+        assertEquals("LAN-Media-v0.2.5-alpha.apk", picked?.assetName)
+        assertEquals("abcdef0123456789", picked?.sha256)
+        assertNull(parseGithubReleaseUpdate(json, "0.2.5-alpha"))
     }
 }

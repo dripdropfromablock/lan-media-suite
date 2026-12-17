@@ -41,20 +41,30 @@ class MainActivity : ComponentActivity() {
         extractShareText(intent)?.let { pendingShareState = it }
     }
 
+    override fun onResume() {
+        super.onResume()
+        AppUpdater.resumeIfReady(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         extractShareText(intent)?.let { pendingShareState = it }
         val prefs = getSharedPreferences("lan_media", Context.MODE_PRIVATE)
 
         setContent {
-            LanMediaTheme {
+            var appPrefs by remember { mutableStateOf(AppPrefs.load(prefs)) }
+            fun updateAppPrefs(next: AppPrefs) {
+                appPrefs = next
+                next.save(prefs)
+            }
+
+            LanMediaTheme(look = appPrefs.themeLook, accent = appPrefs.accentColor) {
                 val scope = rememberCoroutineScope()
                 var serverUrl by remember { mutableStateOf(prefs.getString("last_url", "") ?: "") }
                 var recentUrls by remember {
                     val saved = prefs.getString("recent_urls", "") ?: ""
                     mutableStateOf(saved.split('\n').filter { it.isNotBlank() })
                 }
-                var gridMode by remember { mutableStateOf(prefs.getBoolean("grid_mode", true)) }
                 var sortMode by remember {
                     val raw = prefs.getString("sort_mode", SortMode.NEWEST.name) ?: SortMode.NEWEST.name
                     mutableStateOf(SortMode.entries.firstOrNull { it.name == raw } ?: SortMode.NEWEST)
@@ -78,6 +88,8 @@ class MainActivity : ComponentActivity() {
                 var downloadingPaths by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
 
                 var showQrScanner by remember { mutableStateOf(false) }
+                var showSettings by remember { mutableStateOf(false) }
+                var dismissedUpdateTag by remember { mutableStateOf<String?>(null) }
                 var showSendDialog by remember { mutableStateOf(false) }
                 var sendLinksPrefill by remember { mutableStateOf("") }
                 var sendingLinks by remember { mutableStateOf(false) }
@@ -219,11 +231,15 @@ class MainActivity : ComponentActivity() {
                     } else {
                         permLauncher.launch(localPerm)
                     }
+                    if (appPrefs.autoCheckUpdates) {
+                        AppUpdater.check(BuildConfig.VERSION_NAME, manual = false)
+                    }
                 }
 
                 val sharedText = pendingShareState
                 LaunchedEffect(sharedText, connected) {
                     if (sharedText != null && connected) {
+                        showSettings = false
                         sendLinksPrefill = sharedText
                         sendError = null
                         offlineMode = false
@@ -234,6 +250,7 @@ class MainActivity : ComponentActivity() {
 
                 BackHandler(
                     enabled = showQrScanner ||
+                        showSettings ||
                         deleteTarget != null ||
                         showSendDialog ||
                         playing ||
@@ -250,6 +267,7 @@ class MainActivity : ComponentActivity() {
                             showSendDialog = false
                             sendError = null
                         }
+                        showSettings -> showSettings = false
                         playing -> playing = false
                         offlineMode -> {
                             offlineMode = false
@@ -266,13 +284,31 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (playing && activePlaylist.isNotEmpty()) {
+                    if (showSettings) {
+                        SettingsScreen(
+                            prefs = appPrefs,
+                            offlineCount = offlineCount,
+                            updateState = AppUpdater.state,
+                            onUpdatePrefs = { updateAppPrefs(it) },
+                            onCheckUpdates = { AppUpdater.check(BuildConfig.VERSION_NAME, manual = true) },
+                            onInstallUpdate = { info -> AppUpdater.install(this@MainActivity, info) },
+                            onCancelUpdate = { AppUpdater.cancel() },
+                            onOpenInstallPermission = { AppUpdater.openInstallPermission(this@MainActivity) },
+                            onClose = { showSettings = false },
+                        )
+                    } else if (playing && activePlaylist.isNotEmpty()) {
                         PlayerScreen(
                             serverUrl = serverUrl,
                             playlist = activePlaylist,
                             initialIndex = activeIndex,
                             offlineMode = offlineMode,
                             downloadingPaths = downloadingPaths,
+                            volumeGestureEnabled = appPrefs.volumeGestureEnabled,
+                            brightnessGestureEnabled = appPrefs.brightnessGestureEnabled,
+                            doubleTapSeekEnabled = appPrefs.doubleTapSeekEnabled,
+                            autoPlayNext = appPrefs.autoPlayNext,
+                            defaultSpeedIndex = appPrefs.defaultSpeedIndex,
+                            preferSoftwareDefault = appPrefs.preferSoftwareDefault,
                             onDownloadVideo = { video -> startDownload(video) },
                             onDeleteVideo = { video ->
                                 deleteTarget = video
@@ -310,6 +346,10 @@ class MainActivity : ComponentActivity() {
                                 offlineRevision++
                                 offlineMode = true
                             },
+                            onOpenSettings = {
+                                offlineRevision++
+                                showSettings = true
+                            },
                         )
                     } else {
                         BrowserScreen(
@@ -317,14 +357,13 @@ class MainActivity : ComponentActivity() {
                             listing = if (offlineMode) offlineListing else listing,
                             loading = if (offlineMode) false else loading,
                             error = if (offlineMode) null else error,
-                            gridMode = gridMode,
+                            gridMode = appPrefs.gridMode,
                             offlineMode = offlineMode,
                             offlineCount = offlineCount,
                             sortMode = sortMode,
                             downloadingPaths = downloadingPaths,
                             onToggleGrid = {
-                                gridMode = !gridMode
-                                prefs.edit().putBoolean("grid_mode", gridMode).apply()
+                                updateAppPrefs(appPrefs.copy(gridMode = !appPrefs.gridMode))
                             },
                             onCycleSort = {
                                 val entries = SortMode.entries
@@ -370,6 +409,29 @@ class MainActivity : ComponentActivity() {
                                 activeIndex = list.indexOfFirst { it.path == video.path }.coerceAtLeast(0)
                                 playing = true
                             },
+                            onOpenSettings = {
+                                offlineRevision++
+                                showSettings = true
+                            },
+                        )
+                    }
+
+                    val updState = AppUpdater.state
+                    val showGlobalUpdateModal = !showSettings && !playing && (
+                        updState is UpdateState.Downloading ||
+                            updState is UpdateState.NeedsPermission ||
+                            updState is UpdateState.InstallFailed ||
+                            (updState is UpdateState.Available && dismissedUpdateTag != updState.info.tag)
+                        )
+                    if (showGlobalUpdateModal) {
+                        AppUpdateDialog(
+                            state = updState,
+                            onInstall = { info -> AppUpdater.install(this@MainActivity, info) },
+                            onDismissAvailable = {
+                                if (updState is UpdateState.Available) dismissedUpdateTag = updState.info.tag
+                            },
+                            onCancel = { AppUpdater.cancel() },
+                            onOpenPermission = { AppUpdater.openInstallPermission(this@MainActivity) },
                         )
                     }
 

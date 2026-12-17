@@ -1,12 +1,15 @@
 """Shared helpers for the vidsbro/vidrible downloader scripts, GUI and .exe."""
 
 import getpass
+import hashlib
 import html
 import json
 import os
 import re
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -49,6 +52,18 @@ class VidsbroFolderError(Exception):
 
 class VidsbroCancelled(VidsbroFolderError):
     """The user cancelled a vidsbro folder download."""
+
+WINDOW_TITLE = 'Media Downloader'
+APP_VERSION = '0.2.0-alpha'
+GITHUB_RELEASES_API = 'https://api.github.com/repos/dripdropfromablock/lan-media-suite/releases?per_page=10'
+_TRUSTED_UPDATE_HOSTS = frozenset({
+    'api.github.com',
+    'github.com',
+    'release-assets.githubusercontent.com',
+    'objects.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+})
+_SEMVER_RE = re.compile(r'^\s*v?(\d+(?:\.\d+)*)(?:-([A-Za-z0-9.]+))?')
 
 # Saved user settings and download history (per Windows user).
 CONFIG_DIR = Path(os.environ.get('APPDATA') or Path.home()) / 'VidsbroDownloader'
@@ -843,3 +858,154 @@ def download_any(url, output_dir):
     else:
         print(f"Saved {result['count']} files to: {Path(output_dir) / result['content_id']}")
     return True
+
+
+def parse_semver(version):
+    """Parse semver tags such as v0.2.0-alpha into a comparable tuple."""
+    match = _SEMVER_RE.match(str(version or ''))
+    if not match:
+        return ((0, 0, 0), 0, '')
+    nums = tuple(int(p) for p in match.group(1).split('.'))
+    nums = (nums + (0, 0, 0))[:3]
+    pre = (match.group(2) or '').lower()
+    # Stable release (no prerelease suffix) sorts newer than prerelease of same triple.
+    return (nums, 0 if pre else 1, pre)
+
+
+def is_newer_version(candidate, current=APP_VERSION):
+    return parse_semver(candidate) > parse_semver(current)
+
+
+def _trusted_https_url(raw_url):
+    parsed = urlparse(str(raw_url or '').strip())
+    return parsed.scheme == 'https' and (parsed.hostname or '').lower() in _TRUSTED_UPDATE_HOSTS
+
+
+def pick_latest_app_release(releases, current_version=APP_VERSION):
+    """Select the newest non-draft GitHub release containing a Windows .exe asset."""
+    best = None
+    best_ver = parse_semver(current_version)
+    for rel in releases or ():
+        if not isinstance(rel, dict) or rel.get('draft'):
+            continue
+        tag = str(rel.get('tag_name') or '').strip()
+        ver = parse_semver(tag)
+        if ver <= best_ver:
+            continue
+        assets = rel.get('assets') or ()
+        exe_asset = None
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get('name') or '')
+            if not name.lower().endswith('.exe'):
+                continue
+            if exe_asset is None or 'vidsbro' in name.lower():
+                exe_asset = asset
+        if not exe_asset:
+            continue
+        dl_url = str(exe_asset.get('browser_download_url') or '')
+        if not _trusted_https_url(dl_url):
+            continue
+        digest = str(exe_asset.get('digest') or '').strip().lower()
+        sha256 = digest.split(':', 1)[1] if digest.startswith('sha256:') else None
+        best_ver = ver
+        best = {
+            'tag': tag,
+            'name': str(exe_asset.get('name') or 'VidsbroDownloader.exe'),
+            'url': dl_url,
+            'size': int(exe_asset.get('size') or 0),
+            'sha256': sha256,
+            'html_url': str(rel.get('html_url') or ''),
+            'notes': str(rel.get('body') or ''),
+        }
+    return best
+
+
+def fetch_latest_app_release(current_version=APP_VERSION, api_url=GITHUB_RELEASES_API):
+    """Return update dict if a newer GitHub release exists, None if current, raises on network failure."""
+    import requests
+    if not _trusted_https_url(api_url):
+        raise ValueError('Untrusted update URL')
+    resp = requests.get(
+        api_url, timeout=8,
+        headers={'Accept': 'application/vnd.github+json', 'User-Agent': f'VidsbroDownloader/{current_version}'})
+    resp.raise_for_status()
+    return pick_latest_app_release(resp.json(), current_version=current_version)
+
+
+def download_app_update(url, dest_path, expected_sha256=None, on_progress=None, cancel_event=None):
+    """Stream an .exe release asset to dest_path, validating trusted redirects, PE header, and SHA-256."""
+    import requests
+    if not _trusted_https_url(url):
+        raise ValueError('Untrusted download URL')
+    dest = Path(dest_path)
+    part = dest.with_suffix(dest.suffix + '.part')
+    part.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    got = 0
+    header = b''
+    try:
+        with requests.get(url, stream=True, timeout=15) as resp:
+            for hop in (*resp.history, resp):
+                if not _trusted_https_url(hop.url):
+                    raise ValueError(f'Untrusted redirect: {hop.url}')
+            resp.raise_for_status()
+            total = int(resp.headers.get('Content-Length') or 0)
+            with part.open('wb') as out:
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise VidsbroCancelled('Cancelled')
+                    if not chunk:
+                        continue
+                    if len(header) < 2:
+                        header += chunk[:2 - len(header)]
+                    digest.update(chunk)
+                    out.write(chunk)
+                    got += len(chunk)
+                    if on_progress:
+                        on_progress(got, total)
+        if header[:2] != b'MZ':
+            raise ValueError('Downloaded file is not a valid Windows executable')
+        if expected_sha256 and digest.hexdigest().lower() != expected_sha256.lower():
+            raise ValueError('Downloaded update checksum mismatch')
+        part.replace(dest)
+        return dest
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
+
+
+def launch_windows_self_update(new_exe, target_exe, pid=None):
+    """Spawn a detached batch script that replaces target_exe after this PID exits and relaunches it."""
+    pid = int(pid or os.getpid())
+    script = Path(tempfile.gettempdir()) / f'vidsbro_self_update_{pid}.cmd'
+    script.write_text(
+        '@echo off\r\n'
+        'setlocal\r\n'
+        'for /l %%i in (1,1,40) do (\r\n'
+        '  tasklist /FI "PID eq %VIDSBRO_PID%" 2>nul | find "%VIDSBRO_PID%" >nul\r\n'
+        '  if errorlevel 1 goto swap\r\n'
+        '  ping -n 2 127.0.0.1 >nul\r\n'
+        ')\r\n'
+        ':swap\r\n'
+        'for /l %%j in (1,1,10) do (\r\n'
+        '  move /Y "%VIDSBRO_NEW%" "%VIDSBRO_TARGET%" >nul 2>&1\r\n'
+        '  if not errorlevel 1 goto run\r\n'
+        '  ping -n 2 127.0.0.1 >nul\r\n'
+        ')\r\n'
+        'exit /b 1\r\n'
+        ':run\r\n'
+        'start "" "%VIDSBRO_TARGET%"\r\n'
+        '(goto) 2>nul & del "%~f0"\r\n',
+        encoding='ascii',
+    )
+    env = os.environ.copy()
+    env['VIDSBRO_PID'] = str(pid)
+    env['VIDSBRO_NEW'] = str(Path(new_exe).resolve())
+    env['VIDSBRO_TARGET'] = str(Path(target_exe).resolve())
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'DETACHED_PROCESS', 0)
+    subprocess.Popen(
+        ['cmd.exe', '/c', str(script)],
+        env=env, close_fds=True, creationflags=flags)
+    return script

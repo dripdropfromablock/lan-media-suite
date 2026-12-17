@@ -113,6 +113,12 @@ fun PlayerScreen(
     initialIndex: Int,
     offlineMode: Boolean,
     downloadingPaths: Map<String, Int>,
+    volumeGestureEnabled: Boolean = false,
+    brightnessGestureEnabled: Boolean = true,
+    doubleTapSeekEnabled: Boolean = true,
+    autoPlayNext: Boolean = true,
+    defaultSpeedIndex: Int = 1,
+    preferSoftwareDefault: Boolean = false,
     onDownloadVideo: (MediaFile) -> Unit,
     onDeleteVideo: (MediaFile) -> Unit,
     onClose: () -> Unit,
@@ -129,7 +135,9 @@ fun PlayerScreen(
         return
     }
 
-    var preferSoftware by remember(currentIndex) { mutableStateOf(sessionPreferSoftware) }
+    var preferSoftware by remember(currentIndex, preferSoftwareDefault) {
+        mutableStateOf(preferSoftwareDefault || sessionPreferSoftware)
+    }
     var resumePosMs by remember(currentIndex) {
         mutableLongStateOf(WatchProgress.get(context, currentVideo)?.first ?: 0L)
     }
@@ -147,7 +155,7 @@ fun PlayerScreen(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var seekingPos by remember { mutableStateOf<Float?>(null) }
-    var speedIdx by remember { mutableIntStateOf(1) } // 1.0x
+    var speedIdx by remember { mutableIntStateOf(defaultSpeedIndex.coerceIn(0, SPEEDS.lastIndex)) }
     var muted by remember { mutableStateOf(false) }
     var loopOne by remember { mutableStateOf(false) }
     var landscape by remember { mutableStateOf(false) }
@@ -209,7 +217,7 @@ fun PlayerScreen(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_ENDED && !loopOne && currentIndex < playlist.lastIndex) {
+                if (state == Player.STATE_ENDED && !loopOne && autoPlayNext && currentIndex < playlist.lastIndex) {
                     currentIndex++
                 }
             }
@@ -273,57 +281,75 @@ fun PlayerScreen(
     }
     var volumeAccum by remember { mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()) }
 
+    val playerFg = Color(0xFFF1F5F9)
+    val playerMuted = Color(0xFF94A3B8)
+    val playerErr = Color(0xFFFCA5A5)
+    val playerOk = Color(0xFF4ADE80)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { viewWidth = it.width.coerceAtLeast(1) }
-            .pointerInput(player) {
+            .pointerInput(player, doubleTapSeekEnabled) {
                 detectTapGestures(
                     onTap = { controlsVisible = !controlsVisible },
-                    onDoubleTap = { offset ->
-                        if (offset.x < viewWidth * 0.4f) {
-                            val target = (player.currentPosition - 10_000L).coerceAtLeast(0L)
-                            player.seekTo(target)
-                            hudText = "-10s"
-                        } else if (offset.x > viewWidth * 0.6f) {
-                            val cap = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-                            val target = (player.currentPosition + 10_000L).coerceAtMost(cap)
-                            player.seekTo(target)
-                            hudText = "+10s"
-                        } else {
-                            if (player.isPlaying) player.pause() else player.play()
+                    onDoubleTap = if (doubleTapSeekEnabled) {
+                        { offset ->
+                            if (offset.x < viewWidth * 0.4f) {
+                                val target = (player.currentPosition - 10_000L).coerceAtLeast(0L)
+                                player.seekTo(target)
+                                hudText = "-10s"
+                            } else if (offset.x > viewWidth * 0.6f) {
+                                val cap = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                val target = (player.currentPosition + 10_000L).coerceAtMost(cap)
+                                player.seekTo(target)
+                                hudText = "+10s"
+                            } else {
+                                if (player.isPlaying) player.pause() else player.play()
+                            }
                         }
+                    } else {
+                        null
                     },
                 )
             }
-            .pointerInput(Unit) {
-                var startX = 0f
-                detectVerticalDragGestures(
-                    onDragStart = { startPos ->
-                        startX = startPos.x
-                        volumeAccum = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-                    },
-                    onVerticalDrag = { change, dragAmount ->
-                        change.consume()
-                        val delta = -dragAmount / 500f
-                        if (startX < viewWidth * 0.5f) {
-                            brightnessFrac = (brightnessFrac + delta).coerceIn(0.05f, 1.0f)
-                            activity?.window?.let { win ->
-                                val lp = win.attributes
-                                lp.screenBrightness = brightnessFrac
-                                win.attributes = lp
-                            }
-                            hudText = "Brightness ${(brightnessFrac * 100).toInt()}%"
-                        } else {
-                            volumeAccum = (volumeAccum + delta * maxVolume).coerceIn(0f, maxVolume.toFloat())
-                            val targetVol = volumeAccum.toInt()
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                            hudText = "Volume ${(targetVol * 100 / maxVolume)}%"
-                        }
-                    },
-                )
-            },
+            .then(
+                if (brightnessGestureEnabled || volumeGestureEnabled) {
+                    Modifier.pointerInput(brightnessGestureEnabled, volumeGestureEnabled) {
+                        var startX = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { startPos ->
+                                startX = startPos.x
+                                volumeAccum = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                            },
+                            onVerticalDrag = { change, dragAmount ->
+                                val delta = -dragAmount / 500f
+                                if (startX < viewWidth * 0.5f) {
+                                    if (!brightnessGestureEnabled) return@detectVerticalDragGestures
+                                    change.consume()
+                                    brightnessFrac = (brightnessFrac + delta).coerceIn(0.05f, 1.0f)
+                                    activity?.window?.let { win ->
+                                        val lp = win.attributes
+                                        lp.screenBrightness = brightnessFrac
+                                        win.attributes = lp
+                                    }
+                                    hudText = "Brightness ${(brightnessFrac * 100).toInt()}%"
+                                } else {
+                                    if (!volumeGestureEnabled) return@detectVerticalDragGestures
+                                    change.consume()
+                                    volumeAccum = (volumeAccum + delta * maxVolume).coerceIn(0f, maxVolume.toFloat())
+                                    val targetVol = volumeAccum.toInt()
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                    hudText = "Volume ${(targetVol * 100 / maxVolume)}%"
+                                }
+                            },
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         AndroidView(
             factory = { ctx ->
@@ -359,7 +385,7 @@ fun PlayerScreen(
                     .background(Palette.Surface.copy(alpha = 0.92f))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                Text(msg, color = Palette.Err, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(msg, color = playerErr, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
 
@@ -371,7 +397,7 @@ fun PlayerScreen(
                     .background(Color.Black.copy(alpha = 0.72f))
                     .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
-                Text(label, color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(label, color = playerFg, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
 
@@ -400,12 +426,12 @@ fun PlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = onClose) {
-                        Icon(AppIcons.Back, contentDescription = "Back", tint = Palette.Text)
+                        Icon(AppIcons.Back, contentDescription = "Back", tint = playerFg)
                     }
                     Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
                         Text(
                             currentVideo.name,
-                            color = Palette.Text,
+                            color = playerFg,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -413,13 +439,13 @@ fun PlayerScreen(
                         )
                         Text(
                             "${currentIndex + 1} of ${playlist.size} · ${formatBytes(currentVideo.size)}",
-                            color = Palette.Muted,
+                            color = playerMuted,
                             fontSize = 11.sp,
                         )
                     }
                     Text(
                         text = "${SPEEDS[speedIdx]}x",
-                        color = if (speedIdx == 1) Palette.Text else Palette.Accent,
+                        color = if (speedIdx == 1) playerFg else Palette.Accent,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier
@@ -428,13 +454,13 @@ fun PlayerScreen(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     )
                     IconButton(onClick = { loopOne = !loopOne }) {
-                        Icon(AppIcons.Loop, contentDescription = "Loop", tint = if (loopOne) Palette.Accent else Palette.Text)
+                        Icon(AppIcons.Loop, contentDescription = "Loop", tint = if (loopOne) Palette.Accent else playerFg)
                     }
                     IconButton(onClick = { muted = !muted }) {
-                        Icon(if (muted) AppIcons.VolumeOff else AppIcons.VolumeUp, contentDescription = "Mute", tint = if (muted) Palette.Err else Palette.Text)
+                        Icon(if (muted) AppIcons.VolumeOff else AppIcons.VolumeUp, contentDescription = "Mute", tint = if (muted) playerErr else playerFg)
                     }
                     IconButton(onClick = { landscape = !landscape }) {
-                        Icon(AppIcons.Rotate, contentDescription = "Rotate", tint = if (landscape) Palette.Accent else Palette.Text)
+                        Icon(AppIcons.Rotate, contentDescription = "Rotate", tint = if (landscape) Palette.Accent else playerFg)
                     }
                 }
 
@@ -464,7 +490,7 @@ fun PlayerScreen(
                                 Icon(
                                     AppIcons.Download,
                                     contentDescription = "Save offline",
-                                    tint = if (saved) Palette.Ok else Palette.Accent,
+                                    tint = if (saved) playerOk else Palette.Accent,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(Modifier.width(5.dp))
@@ -474,7 +500,7 @@ fun PlayerScreen(
                                         saved -> "Saved"
                                         else -> "Save offline"
                                     },
-                                    color = if (saved) Palette.Ok else Palette.Text,
+                                    color = if (saved) playerOk else playerFg,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
@@ -488,9 +514,9 @@ fun PlayerScreen(
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(AppIcons.Trash, contentDescription = "Delete", tint = Palette.Err, modifier = Modifier.size(16.dp))
+                            Icon(AppIcons.Trash, contentDescription = "Delete", tint = playerErr, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text(if (offlineMode) "Remove" else "Delete on PC", color = Palette.Err, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            Text(if (offlineMode) "Remove" else "Delete on PC", color = playerErr, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                     val dur = durationMs.coerceAtLeast(1L)
@@ -515,8 +541,8 @@ fun PlayerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(formatDuration(cur), color = Palette.Text, fontSize = 12.sp)
-                        Text(formatDuration(durationMs), color = Palette.Muted, fontSize = 12.sp)
+                        Text(formatDuration(cur), color = playerFg, fontSize = 12.sp)
+                        Text(formatDuration(durationMs), color = playerMuted, fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(
@@ -528,12 +554,12 @@ fun PlayerScreen(
                             onClick = { if (currentIndex > 0) currentIndex-- },
                             enabled = currentIndex > 0,
                         ) {
-                            Icon(AppIcons.SkipPrev, contentDescription = "Previous", tint = if (currentIndex > 0) Palette.Text else Palette.Muted, modifier = Modifier.size(28.dp))
+                            Icon(AppIcons.SkipPrev, contentDescription = "Previous", tint = if (currentIndex > 0) playerFg else playerMuted, modifier = Modifier.size(28.dp))
                         }
                         IconButton(onClick = {
                             player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
                         }) {
-                            Icon(AppIcons.Replay10, contentDescription = "Back 10s", tint = Palette.Text, modifier = Modifier.size(28.dp))
+                            Icon(AppIcons.Replay10, contentDescription = "Back 10s", tint = playerFg, modifier = Modifier.size(28.dp))
                         }
                         Box(
                             modifier = Modifier
@@ -554,13 +580,13 @@ fun PlayerScreen(
                             val cap = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
                             player.seekTo((player.currentPosition + 10_000L).coerceAtMost(cap))
                         }) {
-                            Icon(AppIcons.Forward10, contentDescription = "Forward 10s", tint = Palette.Text, modifier = Modifier.size(28.dp))
+                            Icon(AppIcons.Forward10, contentDescription = "Forward 10s", tint = playerFg, modifier = Modifier.size(28.dp))
                         }
                         IconButton(
                             onClick = { if (currentIndex < playlist.lastIndex) currentIndex++ },
                             enabled = currentIndex < playlist.lastIndex,
                         ) {
-                            Icon(AppIcons.SkipNext, contentDescription = "Next", tint = if (currentIndex < playlist.lastIndex) Palette.Text else Palette.Muted, modifier = Modifier.size(28.dp))
+                            Icon(AppIcons.SkipNext, contentDescription = "Next", tint = if (currentIndex < playlist.lastIndex) playerFg else playerMuted, modifier = Modifier.size(28.dp))
                         }
                     }
                 }

@@ -1,47 +1,160 @@
 package com.local.mediaplayer
 
+import android.app.Activity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 
-object Palette {
-    val Bg = Color(0xFF0F131A)
-    val Surface = Color(0xFF171C26)
-    val Card = Color(0xFF1E2533)
-    val CardHover = Color(0xFF283245)
-    val Border = Color(0xFF2D394F)
-    val Text = Color(0xFFF1F5F9)
-    val Muted = Color(0xFF94A3B8)
-    val Accent = Color(0xFF38BDF8)
-    val AccentDark = Color(0xFF0B111A)
-    val Ok = Color(0xFF4ADE80)
-    val Err = Color(0xFFFCA5A5)
+enum class AppThemeLook(val label: String, val isDark: Boolean) {
+    MIDNIGHT("Midnight", true),
+    OLED("OLED Dark", true),
+    LIGHT("Light", false),
 }
 
-private val AppColorScheme = darkColorScheme(
-    primary = Palette.Accent,
-    onPrimary = Palette.AccentDark,
-    secondary = Palette.Card,
-    onSecondary = Palette.Text,
-    background = Palette.Bg,
-    onBackground = Palette.Text,
-    surface = Palette.Surface,
-    onSurface = Palette.Text,
-    surfaceVariant = Palette.Card,
-    onSurfaceVariant = Palette.Muted,
-    error = Palette.Err,
-)
+enum class AppAccentColor(
+    val label: String,
+    val darkSwatch: Color,
+    val darkInk: Color,
+    val lightSwatch: Color,
+    val lightInk: Color,
+) {
+    SKY("Sky", Color(0xFF38BDF8), Color(0xFF0B111A), Color(0xFF0369A1), Color.White),
+    EVANNA_BLUE("Blue", Color(0xFF3B82F6), Color.White, Color(0xFF0062D9), Color.White),
+    CRIMSON("Crimson", Color(0xFFFF4F64), Color(0xFF0B111A), Color(0xFFD70022), Color.White),
+    EMERALD("Emerald", Color(0xFF30D158), Color(0xFF06180B), Color(0xFF15803D), Color.White),
+}
+
+object Palette {
+    var Bg by mutableStateOf(Color(0xFF0F131A))
+    var Surface by mutableStateOf(Color(0xFF171C26))
+    var Card by mutableStateOf(Color(0xFF1E2533))
+    var CardHover by mutableStateOf(Color(0xFF283245))
+    var Border by mutableStateOf(Color(0xFF2D394F))
+    var Text by mutableStateOf(Color(0xFFF1F5F9))
+    var Muted by mutableStateOf(Color(0xFF94A3B8))
+    var Accent by mutableStateOf(Color(0xFF38BDF8))
+    var AccentDark by mutableStateOf(Color(0xFF0B111A))
+    var Ok by mutableStateOf(Color(0xFF4ADE80))
+    var Err by mutableStateOf(Color(0xFFFCA5A5))
+    var ErrInk by mutableStateOf(Color(0xFF0B111A))
+    var IsDark by mutableStateOf(true)
+
+    fun apply(look: AppThemeLook, accent: AppAccentColor) {
+        IsDark = look.isDark
+        when (look) {
+            AppThemeLook.MIDNIGHT -> {
+                Bg = Color(0xFF0F131A)
+                Surface = Color(0xFF171C26)
+                Card = Color(0xFF1E2533)
+                CardHover = Color(0xFF283245)
+                Border = Color(0xFF2D394F)
+                Text = Color(0xFFF1F5F9)
+                Muted = Color(0xFF94A3B8)
+                Ok = Color(0xFF4ADE80)
+                Err = Color(0xFFFCA5A5)
+                ErrInk = Color(0xFF0B111A)
+            }
+            AppThemeLook.OLED -> {
+                // Calibrated from Evanna AppleDark neutral surface ladder.
+                Bg = Color.Black
+                Surface = Color(0xFF0D0D0F)
+                Card = Color(0xFF1C1C1E)
+                CardHover = Color(0xFF2C2C2E)
+                Border = Color(0xFF38383A)
+                Text = Color.White
+                Muted = Color(0xFFA1A1AA)
+                Ok = Color(0xFF30D158)
+                Err = Color(0xFFFF6961)
+                ErrInk = Color(0xFF0B0B0D)
+            }
+            AppThemeLook.LIGHT -> {
+                // Calibrated from Evanna Light grouped canvas (card white on #F2F2F7).
+                Bg = Color(0xFFF2F2F7)
+                Surface = Color.White
+                Card = Color.White
+                CardHover = Color(0xFFE5E5EA)
+                Border = Color(0xFFD1D1D6)
+                Text = Color.Black
+                Muted = Color(0xFF636366)
+                Ok = Color(0xFF15803D)
+                Err = Color(0xFFDC2626)
+                ErrInk = Color.White
+            }
+        }
+        Accent = if (look.isDark) accent.darkSwatch else accent.lightSwatch
+        AccentDark = if (look.isDark) accent.darkInk else accent.lightInk
+    }
+}
 
 @Composable
-fun LanMediaTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = AppColorScheme, content = content)
+fun LanMediaTheme(
+    look: AppThemeLook = AppThemeLook.MIDNIGHT,
+    accent: AppAccentColor = AppAccentColor.SKY,
+    content: @Composable () -> Unit,
+) {
+    Palette.apply(look, accent)
+    val scheme = if (look.isDark) {
+        darkColorScheme(
+            primary = Palette.Accent,
+            onPrimary = Palette.AccentDark,
+            secondary = Palette.Card,
+            onSecondary = Palette.Text,
+            background = Palette.Bg,
+            onBackground = Palette.Text,
+            surface = Palette.Surface,
+            onSurface = Palette.Text,
+            surfaceVariant = Palette.Card,
+            onSurfaceVariant = Palette.Muted,
+            error = Palette.Err,
+        )
+    } else {
+        lightColorScheme(
+            primary = Palette.Accent,
+            onPrimary = Palette.AccentDark,
+            secondary = Palette.Card,
+            onSecondary = Palette.Text,
+            background = Palette.Bg,
+            onBackground = Palette.Text,
+            surface = Palette.Surface,
+            onSurface = Palette.Text,
+            surfaceVariant = Palette.Card,
+            onSurfaceVariant = Palette.Muted,
+            error = Palette.Err,
+        )
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val barColor = Palette.Bg.toArgb()
+            @Suppress("DEPRECATION")
+            window.statusBarColor = barColor
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = barColor
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !look.isDark
+                isAppearanceLightNavigationBars = !look.isDark
+            }
+        }
+    }
+
+    MaterialTheme(colorScheme = scheme, content = content)
 }
 
 private fun icon(name: String, block: ImageVector.Builder.() -> Unit): ImageVector =
@@ -123,4 +236,19 @@ object AppIcons {
     val Trash by lazy { icon("trash") { stroked("M 4 7 H 20 M 10 11 V 17 M 14 11 V 17 M 6 7 L 7 20 H 17 L 18 7 M 9 7 V 4 H 15 V 7") } }
     val Sort by lazy { icon("sort") { stroked("M 4 6 H 20 M 4 12 H 15 M 4 18 H 10") } }
     val Offline by lazy { icon("offline") { stroked("M 7 3 H 17 V 21 H 7 Z M 11 18 H 13") } }
+    val ChevronRight by lazy { icon("chevronRight") { stroked("M 9 6 L 15 12 L 9 18") } }
+    val Check by lazy { icon("check") { stroked("M 5 13 L 10 18 L 19 7") } }
+    val Info by lazy {
+        icon("info") {
+            stroked("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z M 12 11 V 16 M 12 8 H 12.01")
+        }
+    }
+    val Settings by lazy {
+        icon("settings") {
+            stroked(
+                "M 12 9 C 13.7 9 15 10.3 15 12 C 15 13.7 13.7 15 12 15 C 10.3 15 9 13.7 9 12 C 9 10.3 10.3 9 12 9 Z " +
+                    "M 12 3 V 5 M 12 19 V 21 M 3 12 H 5 M 19 12 H 21 M 5.6 5.6 L 7.1 7.1 M 16.9 16.9 L 18.4 18.4 M 18.4 5.6 L 16.9 7.1 M 7.1 16.9 L 5.6 18.4",
+            )
+        }
+    }
 }

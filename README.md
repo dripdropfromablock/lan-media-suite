@@ -1,6 +1,6 @@
 # LAN Media Suite
 
-> **Alpha pre-release (`v0.1.0-alpha`)** — A Windows desktop downloader with a built-in LAN streaming server paired with a lightweight offline-first Android player (**LAN Media**).
+> **Alpha pre-release (`v0.2.0-alpha` branch)** — A Windows desktop downloader with a built-in LAN streaming server paired with a lightweight offline-first Android player (**LAN Media**).
 
 ---
 
@@ -10,12 +10,14 @@
 - **Supported sources:** Downloads single videos and folders from `vidsbro.com`, `vidrible.com`, `tribunvideo.com`, and `gofile.io` with multi-threaded transfers.
 - **Persistent Queue Drawer:** Multi-line paste, `.txt`/`.url` file drag-and-drop, **+ Q** & **Auto-queue** clipboard capture, **Pause / Resume**, item reordering, per-item cancel, **Retry failed**, duplicate single-link skipping, optional **Subfolder**, optional **Limit** bandwidth cap, and persistent `queue.json`.
 - **Built-in Wi-Fi Media Server:** Serves your download folder on your LAN (`0.0.0.0`, default port `8080`) with HTTP `Range` seeking, FFmpeg JPEG thumbnails, QR pairing code (including `#pin=`), optional 4-digit pairing PIN, and a Windows Firewall check with an **Allow Wi-Fi** elevated rule helper.
+- **Built-in Auto-Update:** Checks GitHub Releases (`dripdropfromablock/lan-media-suite`), verifies download SHA-256 and PE header, swaps `VidsbroDownloader.exe`, and restarts automatically (click the `v0.2.0-alpha` footer link anytime to check manually).
 - **CLI & Node utilities:** Includes `downloader.py`, `main.py` (`URLs.txt`), `vidsbro_app.py`, and an optional standalone Node.js server ([serve-media.mjs](serve-media.mjs)).
 
 ### Android App (`android-player/` — **LAN Media**)
 - **Zero cloud / LAN-first:** Discovers PC servers on `8080`–`8082`, connects manually, or scans the PC QR code using Camera2 + ZXing (with auto `#pin=` capture).
 - **Rich Browsing:** Grid/list layout toggle, search, **Sort** (`Newest` / `Name` / `Size`), hold-to-preview + horizontal drag scrubbing, and **Watch Progress** resume indicators.
-- **Media3 ExoPlayer:** Fullscreen playback with automatic hardware → software decoder fallback, `±10s` double-tap seek, vertical brightness/volume swipes, playback speed control, loop, mute, and orientation lock.
+- **Media3 ExoPlayer & Gestures:** Fullscreen playback with automatic hardware → software decoder fallback, `±10s` double-tap seek, brightness swipe gesture (volume swipe gesture is **disabled by default** in Settings to prevent accidental volume spikes), default playback speed, auto-play next, loop, mute, and orientation lock.
+- **Settings, Themes & In-App Updater:** Grouped Settings page (`Midnight`, `OLED Dark`, and crisp `Light` themes + 4 accessible accent colors, player & gesture controls, **About** info, and built-in GitHub Releases APK auto-updater via Android `PackageInstaller`).
 - **Phone-to-PC Control:** Android share-sheet (`ACTION_SEND`) & in-app **Send Links to PC** (`POST /queue`), remote **Delete on PC** (Windows Recycle Bin), and **Save offline** playback with local thumbnails when away from Wi-Fi.
 
 ---

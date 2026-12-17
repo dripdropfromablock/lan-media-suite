@@ -19,9 +19,11 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import tkinter as tk
 import urllib.request
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -41,11 +43,13 @@ except Exception:  # QR code button shows a clear message when missing
     qrcode = None
 
 from common import (
-    VidsbroCancelled, add_history, already_downloaded, download_url,
-    download_vidsbro_folder, find_project_file, get_lan_ip, get_output_dir,
-    is_supported_url, is_vidsbro_folder_url, latest_yt_dlp_version, load_history,
-    load_queue, load_settings, log_failure, notify, resolve_subfolder,
-    save_queue, save_settings, version_tuple, yt_dlp_bundled_version)
+    APP_VERSION, FROZEN, VidsbroCancelled, add_history, already_downloaded,
+    download_app_update, download_url, download_vidsbro_folder,
+    fetch_latest_app_release, find_project_file, get_lan_ip, get_output_dir,
+    is_supported_url, is_vidsbro_folder_url, launch_windows_self_update,
+    latest_yt_dlp_version, load_history, load_queue, load_settings, log_failure,
+    notify, resolve_subfolder, save_queue, save_settings, version_tuple,
+    yt_dlp_bundled_version)
 from gofile import GoFileCancelled, GoFilePasswordRequired, download_gofile, is_gofile_url
 from media_server import MediaServer
 
@@ -232,6 +236,9 @@ class DownloaderApp:
         self.qr_win = None
         self.update_latest = ''
         self.update_current = ''
+        self.app_update = None
+        self._app_updating = False
+        self._checking_updates = False
 
         self.link_var = tk.StringVar()
         self.subfolder_var = tk.StringVar()
@@ -468,10 +475,21 @@ class DownloaderApp:
         self.open_btn = self._pill_button(folder_row, 'Open', self._open_folder, padx=9, pady=3)
         self.open_btn.pack(side='right', padx=(0, 6))
 
-        # Quiet domains footer
-        self.domains_lbl = tk.Label(wrap, text=DOMAINS_HINT, font=('Segoe UI', 8),
+        # Quiet domains footer + version / check-update link
+        footer_row = tk.Frame(wrap, bg=BG)
+        footer_row.pack(fill='x', pady=(10, 0))
+        self.domains_lbl = tk.Label(footer_row, text=DOMAINS_HINT, font=('Segoe UI', 8),
                                     bg=BG, fg=MUTED, anchor='w')
-        self.domains_lbl.pack(fill='x', pady=(10, 0))
+        self.domains_lbl.pack(side='left', fill='x', expand=True)
+        self.ver_btn = tk.Button(
+            footer_row, text=f'v{APP_VERSION}',
+            command=lambda: self._start_update_check(manual=True),
+            font=('Segoe UI', 8), bg=BG, fg=MUTED,
+            activebackground=BG, activeforeground=ACCENT,
+            relief='flat', bd=0, cursor='hand2', padx=4, pady=0, takefocus=1)
+        self.ver_btn.pack(side='right')
+        self.ver_btn.bind('<Enter>', lambda _e: self.ver_btn.config(fg=ACCENT))
+        self.ver_btn.bind('<Leave>', lambda _e: self.ver_btn.config(fg=MUTED))
 
     # ----- status, buttons and window size --------------------------------
 
@@ -1181,6 +1199,16 @@ class DownloaderApp:
                     self._on_cancelled(data)
                 elif kind == 'update':
                     self._show_update_ready(data)
+                elif kind == 'app_update':
+                    self._on_app_update_found(data)
+                elif kind == 'app_update_done':
+                    self._on_app_update_check_done(data)
+                elif kind == 'app_update_progress':
+                    self._on_app_update_progress(data)
+                elif kind == 'app_update_installed':
+                    self._on_app_update_downloaded(data)
+                elif kind == 'app_update_error':
+                    self._on_app_update_error(data)
                 elif kind == 'remote_enqueue':
                     added = self._enqueue(
                         data.get('links') or [],
@@ -1925,23 +1953,115 @@ class DownloaderApp:
         if self.history_win is not None and self.history_win.winfo_exists():
             self.history_win.destroy()
 
-    # ----- update notice ----------------------------------------------------
+    # ----- update notice & self-update --------------------------------------
 
-    def _start_update_check(self):
+    def _start_update_check(self, manual=False):
+        if self._checking_updates or self._app_updating:
+            return
+        self._checking_updates = True
+        if manual:
+            self.ver_btn.config(text='Checking...')
+            if not self.downloading:
+                self._set_status('Checking GitHub for updates...', MUTED)
+
         def worker():
+            try:
+                rel = fetch_latest_app_release(APP_VERSION)
+                if rel:
+                    self.events.put(('app_update', (rel, manual)))
+                    return
+                if manual:
+                    self.events.put(('app_update_done', ('none', None)))
+                    return
+            except Exception as exc:
+                if manual:
+                    self.events.put(('app_update_done', ('err', str(exc))))
+                    return
+            # Silent startup fallback: notice newer yt-dlp releases for source runs.
             latest = latest_yt_dlp_version()
             current = yt_dlp_bundled_version()
             if latest and current and version_tuple(latest) > version_tuple(current):
                 self.events.put(('update', (latest, current)))
+            else:
+                self.events.put(('app_update_done', ('silent', None)))
+
         threading.Thread(target=worker, daemon=True).start()
 
-    def _show_update_ready(self, info):
-        self.update_latest, self.update_current = info
+    def _on_app_update_found(self, data):
+        rel, manual = data
+        self._checking_updates = False
+        self.ver_btn.config(text=f'v{APP_VERSION}')
+        self.app_update = rel
+        self.update_btn.config(text=f"Update {rel['tag']}")
         if not self.update_btn.winfo_manager():
             self.update_btn.pack(side='right', padx=(0, 8))
         self._fit_window()
+        if manual:
+            self._show_update_info()
+
+    def _on_app_update_check_done(self, data):
+        kind, msg = data
+        self._checking_updates = False
+        self.ver_btn.config(text=f'v{APP_VERSION}')
+        if kind == 'none' and not self.downloading:
+            self._set_status(f'Up to date (v{APP_VERSION}).', OK)
+        elif kind == 'err' and not self.downloading:
+            self._set_status(f'Update check failed: {msg}', ERR)
+
+    def _show_update_ready(self, info):
+        self._checking_updates = False
+        self.update_latest, self.update_current = info
+        if not self.app_update:
+            self.update_btn.config(text='Update yt-dlp')
+            if not self.update_btn.winfo_manager():
+                self.update_btn.pack(side='right', padx=(0, 8))
+            self._fit_window()
 
     def _show_update_info(self, _event=None):
+        if self.app_update:
+            if self._app_updating:
+                return
+            rel = self.app_update
+            size_txt = f" ({_human_size(rel['size'])})" if rel.get('size') else ''
+            if FROZEN:
+                ok = messagebox.askyesno(
+                    'App update available',
+                    f"{rel['tag']} is available (current: v{APP_VERSION}){size_txt}.\n\n"
+                    'Download and install this update automatically now?',
+                    parent=self.root)
+                if not ok:
+                    return
+                if self.downloading:
+                    messagebox.showinfo(
+                        'Download running',
+                        'Wait for the active download to finish or pause before installing the update.',
+                        parent=self.root)
+                    return
+                self._app_updating = True
+                self.update_btn.config(state='disabled', text='Updating...')
+                self._set_status(f"Downloading update {rel['tag']}...", TEXT)
+                dest = Path(tempfile.gettempdir()) / rel['name']
+
+                def dl_worker():
+                    try:
+                        def on_prog(got, total):
+                            self.events.put(('app_update_progress', (got, total, rel['tag'])))
+                        download_app_update(rel['url'], dest, rel.get('sha256'), on_progress=on_prog)
+                        self.events.put(('app_update_installed', dest))
+                    except Exception as exc:
+                        self.events.put(('app_update_error', str(exc)))
+
+                threading.Thread(target=dl_worker, daemon=True).start()
+            else:
+                url = rel.get('html_url') or 'https://github.com/dripdropfromablock/lan-media-suite/releases'
+                if messagebox.askyesno(
+                    'App update available',
+                    f"{rel['tag']} is available (current: v{APP_VERSION}).\n\n"
+                    'You are running from Python source. Open the GitHub Release page?',
+                    parent=self.root):
+                    webbrowser.open(url)
+            return
+
         script = find_project_file('rebuild.ps1')
         hint = f'Close the app, then run {script or "rebuild.ps1"}.'
         messagebox.showinfo(
@@ -1949,6 +2069,33 @@ class DownloaderApp:
             f'yt-dlp {self.update_latest} is available.\n'
             f'This app has yt-dlp {self.update_current}.\n\n{hint}',
             parent=self.root)
+
+    def _on_app_update_progress(self, data):
+        got, total, tag = data
+        if not self._app_updating:
+            return
+        if total > 0:
+            pct = int(got * 100 / total)
+            self.progress['value'] = pct
+            self._set_status(f'Downloading {tag}... {pct}%', TEXT)
+        else:
+            self._set_status(f'Downloading {tag}... {_human_size(got)}', TEXT)
+
+    def _on_app_update_downloaded(self, new_exe):
+        self._app_updating = False
+        try:
+            launch_windows_self_update(new_exe, Path(sys.executable))
+            self._stop_server()
+            self.root.destroy()
+        except Exception as exc:
+            self.update_btn.config(state='normal', text='Update ready')
+            self._set_status(f'Could not launch updater: {exc}', ERR)
+
+    def _on_app_update_error(self, msg):
+        self._app_updating = False
+        tag = self.app_update['tag'] if self.app_update else 'available'
+        self.update_btn.config(state='normal', text=f'Update {tag}')
+        self._set_status(f'Update download failed: {msg}', ERR)
 
     def _on_close(self):
         self._stop_server()
